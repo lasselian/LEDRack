@@ -1,0 +1,1022 @@
+<!DOCTYPE html>
+<html lang="no">
+
+<head>
+  <meta charset="UTF-8" />
+  <title>LED Animation Editor</title>
+
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <script src="secrets.js"></script>
+
+  <style>
+    :root {
+      --bg: #0f1115;
+      --panel: #151821;
+      --border: #242836;
+      --text: #e6e8ee;
+      --muted: #9aa1b2;
+      --accent: #3b82f6;
+      --danger: #ef4444;
+    }
+
+    * {
+      box-sizing: border-box
+    }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, Segoe UI, sans-serif
+    }
+
+    .app {
+      display: grid;
+      grid-template-columns: 260px 1fr 360px;
+      gap: 20px;
+      padding: 20px;
+      max-width: 1200px;
+      margin: 0 auto;
+    }
+
+    h1 {
+      font-size: 14px;
+      margin: 0 0 10px;
+      font-weight: 600
+    }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px
+    }
+
+    canvas {
+      width: 100%;
+      background: #0b0d12;
+      border: 1px solid var(--border);
+      border-radius: 4px
+    }
+
+    select,
+    button,
+    input {
+      background: #0b0d12;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 6px 8px;
+      font-size: 13px
+    }
+
+    /* LIVE button */
+    .live-btn {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-size: 14px;
+      border: 1px solid var(--border);
+      background: #0b0d12;
+      cursor: pointer;
+    }
+
+    .live-btn.active {
+      background: rgba(239, 68, 68, .15);
+      border-color: var(--danger);
+      color: #fecaca;
+    }
+
+    /* layers */
+    .layer-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 6px
+    }
+
+    .layer-card {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      cursor: grab
+    }
+
+    .layer-card.selected {
+      border-color: var(--accent);
+      background: rgba(59, 130, 246, .12)
+    }
+
+    .layer-top {
+      display: flex;
+      align-items: center;
+      gap: 6px
+    }
+
+    .layer-name {
+      flex: 1;
+      font-size: 13px
+    }
+
+    .layer-actions span {
+      font-size: 12px;
+      margin-left: 6px;
+      cursor: pointer;
+      color: var(--muted)
+    }
+
+    .layer-actions span.active {
+      color: var(--accent)
+    }
+
+    .layer-actions span.remove {
+      color: var(--danger)
+    }
+
+    .mini {
+      height: 14px;
+      display: flex;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      overflow: hidden
+    }
+
+    .mini span {
+      flex: 1
+    }
+
+    /* inspector */
+    .controls {
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+    }
+
+    .section {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 16px 0;
+      border-bottom: 1px solid #1e222e;
+    }
+
+    .section:first-child {
+      padding-top: 0;
+    }
+
+    .section:last-child {
+      border-bottom: none;
+    }
+
+    .control label {
+      display: block;
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin-bottom: 6px;
+    }
+
+    .control .row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .control input[type=number] {
+      width: 60px;
+      text-align: right;
+      font-feature-settings: "tnum";
+    }
+
+    input[type=range] {
+      flex: 1;
+      height: 4px;
+      border-radius: 2px;
+      accent-color: var(--accent);
+      background: #2a303c;
+      border: none;
+      cursor: pointer;
+    }
+
+    select {
+      width: 100%;
+      padding: 8px;
+      background: #0b0d12;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="app">
+
+    <!-- LEFT -->
+    <div>
+      <h1>Layers</h1>
+      <div class="panel">
+        <button id="addLayer" style="width:100%;font-size:18px;font-weight:bold;padding:4px">+</button>
+        <div id="layerStack" class="layer-stack"></div>
+      </div>
+
+      <div class="panel" style="margin-top:12px">
+        <button id="liveBtn" class="live-btn">
+          <span id="liveIcon">▶</span>
+          <span id="liveText">LIVE</span>
+          <span id="statusDot" style="width:8px;height:8px;border-radius:50%;background:#444;margin-left:auto"
+            title="Disconnected"></span>
+        </button>
+      </div>
+
+
+    </div>
+
+    <!-- CENTER -->
+    <div>
+      <h1>Preview</h1>
+      <div class="panel">
+        <canvas id="preview" width="760" height="90"></canvas>
+      </div>
+
+      <div class="panel" style="margin-top:12px">
+        <div style="display:flex;gap:10px;align-items:flex-end">
+          <div style="flex:1">
+            <label style="font-size:12px;color:var(--muted)">Animation Name</label>
+            <input id="exportName" value="idle" style="width:100%;margin-top:4px">
+          </div>
+          <button id="saveBtn" style="width:120px;background:var(--accent);border-color:var(--accent)">Save to
+            Device</button>
+        </div>
+
+        <div style="margin-top:10px">
+          <label style="font-size:12px;color:var(--muted)">Saved Presets</label>
+          <div id="presetList"
+            style="margin-top:4px;height:280px;background:#0b0d12;border:1px solid var(--border);border-radius:4px;overflow-y:auto;padding:4px">
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- RIGHT -->
+    <div>
+      <h1>Inspector</h1>
+      <div class="panel">
+        <div id="layerControls" class="controls">
+          <em style="color:var(--muted)">Select a layer</em>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    /* ================= MQTT ================= */
+    let MQTT_URL = "ws://localhost:1884";
+    let MQTT_USER = "", MQTT_PASS = "";
+
+    const MQTT_TOPIC = "ledstrip/editor";
+    const MQTT_MODE = "ledstrip/mode";
+    const MQTT_PRESETS = "ledstrip/presets";
+    const MQTT_ERROR = "ledstrip/error";
+
+    let liveEnabled = false;
+    let currentMode = "idle";
+    let mqttClient = null;
+
+    function initSecrets() {
+      if (typeof SECRETS !== "undefined") {
+        MQTT_URL = `ws://${SECRETS.MQTT_BROKER}:${SECRETS.MQTT_WS_PORT}`;
+        MQTT_USER = SECRETS.MQTT_USER;
+        MQTT_PASS = SECRETS.MQTT_PASS;
+        console.log("Secrets loaded from JS. Connecting to", MQTT_URL);
+      } else {
+        console.warn("secrets.js not found or SECRETS undefined. Using defaults.");
+      }
+      connectMQTT();
+    }
+
+    function updateStatus(connected) {
+      const dot = document.getElementById("statusDot");
+      if (connected) {
+        dot.style.background = "#22c55e"; // green
+        dot.title = "Connected to " + MQTT_URL;
+      } else {
+        dot.style.background = "#ef4444"; // red
+        dot.title = "Disconnected (Check secrets.txt or Web Server)";
+      }
+    }
+
+    function connectMQTT() {
+      mqttClient = mqtt.connect(MQTT_URL, {
+        username: MQTT_USER,
+        password: MQTT_PASS,
+        reconnectPeriod: 1000
+      });
+
+      mqttClient.on("connect", () => {
+        console.log("MQTT connected");
+        updateStatus(true);
+        mqttClient.subscribe(MQTT_PRESETS);
+        mqttClient.subscribe(MQTT_MODE);
+      });
+
+      mqttClient.on("offline", () => updateStatus(false));
+      mqttClient.on("error", () => updateStatus(false));
+
+      mqttClient.on("message", (topic, message) => {
+        const payload = message.toString();
+        if (topic === MQTT_PRESETS) {
+          try {
+            const presets = JSON.parse(payload);
+            renderPresets(presets);
+          } catch (e) { console.error(e); }
+        } else if (topic === MQTT_MODE) {
+          currentMode = payload;
+          updatePresetHighlight();
+        }
+      });
+    }
+
+    initSecrets();
+
+    function updatePresetHighlight() {
+      const el = document.getElementById("presetList");
+      Array.from(el.children).forEach(div => {
+        if (div.textContent === currentMode) div.classList.add("selected");
+        else div.classList.remove("selected");
+      });
+    }
+
+    function renderPresets(list) {
+      const el = document.getElementById("presetList");
+      el.innerHTML = "";
+      list.forEach(name => {
+        const div = document.createElement("div");
+        div.textContent = name;
+        div.className = "layer-card" + (name === currentMode ? " selected" : ""); // reuse style
+        div.style.cursor = "pointer";
+        div.onclick = () => {
+          mqttClient.publish("ledstrip/mode", name);
+          currentMode = name; // Optimistic update
+          updatePresetHighlight();
+        };
+        // Add a small delete button or play icon if we wanted, for now just name
+        el.appendChild(div);
+      });
+    }
+
+    /* ================= LIVE BUTTON ================= */
+    const liveBtn = document.getElementById("liveBtn");
+    const liveIcon = document.getElementById("liveIcon");
+
+    liveBtn.onclick = () => {
+      liveEnabled = !liveEnabled;
+      liveBtn.classList.toggle("active", liveEnabled);
+      liveIcon.textContent = liveEnabled ? "⏸" : "▶";
+    };
+
+    /* ================= CORE ================= */
+    const canvas = document.getElementById("preview");
+    const ctx = canvas.getContext("2d");
+    const LEDS = 25, MINI = 24;
+    const TAU = Math.PI * 2;
+    const smooth = x => x * x * (3 - 2 * x);
+    const hex = h => {
+      const n = parseInt(h.slice(1), 16);
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    };
+
+    /* ================= LAYER MODEL ================= */
+    class Layer {
+      constructor(type) {
+        this.id = crypto.randomUUID();
+        this.type = type;
+        this.color = "#ffffff";
+        this.brightness = 1;
+        this.speed = 1;
+        this.width = 0.15;
+        this.radius = 0.35;
+        this.phase = 0;
+        this.blend = "over";
+        this.muted = false;
+        this.solo = false;
+        this.density = 0.1;
+        this.intensity = 1;
+        this.waveType = "bounce"; // bounce, left, right
+        this.modulators = []; // Array of { target: "speed", type: "sine", rate: 1, amp: 0.5, phase: 0 }
+      }
+    }
+
+    let layers = [], selected = null, draggedId = null;
+    const stack = document.getElementById("layerStack");
+    const controls = document.getElementById("layerControls");
+
+    /* ================= UI ================= */
+    document.getElementById("addLayer").onclick = () => {
+      layers.push(new Layer("wave"));
+      rebuild();
+    };
+
+    function rebuild() {
+      stack.innerHTML = "";
+      layers.forEach(l => {
+        const c = document.createElement("div");
+        c.className = "layer-card" + (l === selected ? " selected" : "");
+        c.draggable = true;
+        c.onclick = () => { selected = l; rebuild(); buildInspector(); };
+
+        c.ondragstart = () => draggedId = l.id;
+        c.ondragover = e => e.preventDefault();
+        c.ondrop = e => {
+          e.preventDefault();
+          const from = layers.findIndex(x => x.id === draggedId);
+          const to = layers.findIndex(x => x.id === l.id);
+          if (from < 0 || to < 0 || from === to) return;
+          const d = layers.splice(from, 1)[0];
+          layers.splice(to, 0, d);
+          rebuild();
+        };
+
+        const top = document.createElement("div");
+        top.className = "layer-top";
+
+        const nm = document.createElement("div");
+        nm.className = "layer-name"; nm.textContent = l.type;
+
+        const act = document.createElement("div");
+        act.className = "layer-actions";
+
+        const solo = document.createElement("span");
+        solo.textContent = "S";
+        if (l.solo) solo.classList.add("active");
+        solo.onclick = e => { e.stopPropagation(); l.solo = !l.solo; rebuild(); };
+
+        const mute = document.createElement("span");
+        mute.textContent = l.muted ? "🔇" : "M";
+        mute.onclick = e => { e.stopPropagation(); l.muted = !l.muted; rebuild(); };
+
+        const rm = document.createElement("span");
+        rm.textContent = "✕";
+        rm.className = "remove";
+        rm.onclick = e => {
+          e.stopPropagation();
+          layers = layers.filter(x => x !== l);
+          if (selected === l) selected = null;
+          rebuild(); buildInspector();
+        };
+
+        act.append(solo, mute, rm);
+        top.append(nm, act);
+
+        const mini = document.createElement("div");
+        mini.className = "mini";
+        l.mini = [];
+        for (let i = 0; i < MINI; i++) {
+          const s = document.createElement("span");
+          mini.appendChild(s);
+          l.mini.push(s);
+        }
+
+        c.append(top, mini);
+        stack.appendChild(c);
+      });
+    }
+
+    /* ================= INSPECTOR ================= */
+    function addNumber(parent, label, obj, key, { min = 0, max = 1, step = 0.001 } = {}) {
+      const c = document.createElement("div");
+      c.className = "control";
+
+      const topRow = document.createElement("div");
+      topRow.style.display = "flex";
+      topRow.style.justifyContent = "space-between";
+      topRow.style.alignItems = "center";
+      topRow.style.marginBottom = "6px";
+
+      const l = document.createElement("label");
+      l.textContent = label;
+      l.style.marginBottom = "0"; // override default
+      topRow.appendChild(l);
+
+      // LFO Trigger
+      const modBtn = document.createElement("span");
+      modBtn.textContent = "∿"; // Wave symbol
+      modBtn.title = "Add LFO Modulation";
+      modBtn.style.cursor = "pointer";
+      modBtn.style.fontSize = "14px";
+      modBtn.style.color = "#4b5563"; // default dim
+
+      // Check if modulated
+      const existingMod = selected.modulators.find(m => m.target === key);
+      if (existingMod) {
+        modBtn.style.color = "var(--accent)";
+        modBtn.style.textShadow = "0 0 5px rgba(59,130,246,0.5)";
+      }
+
+      modBtn.onclick = () => {
+        if (existingMod) {
+          // Toggle off? Or scroll to it? Let's just remove for now to toggle
+          selected.modulators = selected.modulators.filter(m => m !== existingMod);
+        } else {
+          selected.modulators.push({
+            target: key,
+            type: "sine",
+            rate: 1.0,
+            amp: (max - min) * 0.2, // Auto-guess reasonable amp
+            phase: 0
+          });
+        }
+        buildInspector(); // Rebuild to show/hide mod controls
+      };
+
+      topRow.appendChild(modBtn);
+      c.appendChild(topRow);
+
+      const row = document.createElement("div");
+      row.className = "row";
+      const r = document.createElement("input");
+      const n = document.createElement("input");
+      r.type = "range"; n.type = "number";
+      r.min = n.min = min; r.max = n.max = max;
+      r.step = n.step = step;
+      r.value = n.value = obj[key];
+      r.oninput = () => { obj[key] = +r.value; n.value = r.value };
+      n.oninput = () => { obj[key] = +n.value; r.value = n.value };
+      n.style.width = "70px"; // Wider for decimals
+      row.append(r, n);
+      c.appendChild(row);
+
+      // If modulated, show LFO controls vertically below
+      if (existingMod) {
+        const modPanel = document.createElement("div");
+        modPanel.style.marginTop = "8px";
+        modPanel.style.background = "#181a20";
+        modPanel.style.border = "1px solid #3366ff44";
+        modPanel.style.borderRadius = "4px";
+        modPanel.style.padding = "8px";
+        modPanel.style.marginLeft = "8px";
+        modPanel.style.borderLeft = "2px solid var(--accent)";
+
+        // Type
+        const typeRow = document.createElement("div");
+        typeRow.style.display = "flex";
+        typeRow.style.gap = "4px";
+        typeRow.style.marginBottom = "4px";
+        ["sine", "square", "tri"].forEach(t => {
+          const b = document.createElement("button");
+          b.textContent = t.substr(0, 3);
+          b.style.fontSize = "10px";
+          b.style.flex = "1";
+          b.style.padding = "2px";
+          if (existingMod.type === t) { b.style.background = "var(--accent)"; b.style.borderColor = "var(--accent)"; }
+          b.onclick = () => { existingMod.type = t; buildInspector(); };
+          typeRow.appendChild(b);
+        });
+        modPanel.appendChild(typeRow);
+
+        // Rate
+        const rateRow = document.createElement("div");
+        rateRow.style.display = "flex"; rateRow.style.alignItems = "center"; rateRow.style.gap = "4px";
+        const rateL = document.createElement("span"); rateL.textContent = "Hz"; rateL.style.fontSize = "10px"; rateL.style.color = "#888";
+        const rateIn = document.createElement("input");
+        rateIn.type = "number"; rateIn.step = "0.1"; rateIn.value = existingMod.rate; rateIn.style.width = "60px";
+        rateIn.oninput = () => existingMod.rate = +rateIn.value;
+        const rateR = document.createElement("input");
+        rateR.type = "range"; rateR.min = "0.1"; rateR.max = "5.0"; rateR.step = "0.1"; rateR.value = existingMod.rate;
+        rateR.oninput = () => { existingMod.rate = +rateR.value; rateIn.value = rateR.value; };
+        rateRow.append(rateL, rateR, rateIn);
+        modPanel.appendChild(rateRow);
+
+        // Amp
+        const ampRow = document.createElement("div");
+        ampRow.style.display = "flex"; ampRow.style.alignItems = "center"; ampRow.style.gap = "4px";
+        const ampL = document.createElement("span"); ampL.textContent = "±"; ampL.style.fontSize = "10px"; ampL.style.color = "#888";
+        const ampIn = document.createElement("input");
+        ampIn.type = "number"; ampIn.step = step; ampIn.value = existingMod.amp; ampIn.style.width = "60px";
+        ampIn.oninput = () => existingMod.amp = +ampIn.value;
+        // Amp range depends on param range, roughly
+        const ampR = document.createElement("input");
+        ampR.type = "range"; ampR.min = "0"; ampR.max = (max - min); ampR.step = step; ampR.value = existingMod.amp;
+        ampR.oninput = () => { existingMod.amp = +ampR.value; ampIn.value = ampR.value; };
+        ampRow.append(ampL, ampR, ampIn);
+        modPanel.appendChild(ampRow);
+
+        c.appendChild(modPanel);
+      }
+
+      parent.appendChild(c);
+    }
+
+    function buildInspector() {
+      controls.innerHTML = "";
+      if (!selected) return;
+
+      // SECTION 1: HEADER (Type & Sub-type)
+      const secHeader = document.createElement("div");
+      secHeader.className = "section";
+
+      const typeSel = document.createElement("select");
+      ["background", "wave", "center", "sparkles", "noise", "strobe"].forEach(t => {
+        const o = document.createElement("option");
+        o.value = t; o.textContent = t;
+        if (t === selected.type) o.selected = true;
+        typeSel.appendChild(o);
+      });
+      typeSel.onchange = () => {
+        selected.type = typeSel.value;
+        selected.modulators = []; // clear mods on type change to recognize params safely
+        rebuild(); buildInspector();
+      };
+      secHeader.appendChild(Object.assign(document.createElement("div"), {
+        className: "control", innerHTML: "<label>Type</label>"
+      })).appendChild(typeSel);
+
+      if (selected.type === "wave") {
+        const row = document.createElement("div");
+        row.className = "control";
+        row.style.display = "flex";
+        row.style.gap = "4px";
+        ["bounce", "left", "right"].forEach(wt => {
+          const btn = document.createElement("button");
+          btn.textContent = wt.toUpperCase();
+          btn.style.flex = "1";
+          btn.style.fontSize = "11px";
+          btn.style.cursor = "pointer";
+          if (selected.waveType === wt) {
+            btn.style.background = "var(--accent)";
+            btn.style.borderColor = "var(--accent)";
+          }
+          btn.onclick = () => {
+            selected.waveType = wt;
+            rebuild(); buildInspector();
+          };
+          row.appendChild(btn);
+        });
+        secHeader.appendChild(Object.assign(document.createElement("div"), {
+          className: "control", innerHTML: "<label>Wave Motion</label>"
+        })).appendChild(row);
+      }
+      controls.appendChild(secHeader);
+
+
+      // SECTION 2: APPEARANCE (Color, Blend, Brightness)
+      const secAppearance = document.createElement("div");
+      secAppearance.className = "section";
+
+      const colRow = document.createElement("div");
+      colRow.style.display = "flex";
+      colRow.style.gap = "4px";
+      colRow.style.alignItems = "center";
+
+      const col = document.createElement("input");
+      col.type = "color"; col.value = selected.color;
+      col.style.flex = "1";
+      col.oninput = () => selected.color = col.value;
+
+      const copyBtn = document.createElement("button");
+      copyBtn.textContent = "Copy";
+      copyBtn.style.fontSize = "10px";
+      copyBtn.style.padding = "2px 6px";
+      copyBtn.onclick = () => {
+        navigator.clipboard.writeText(selected.color);
+        copyBtn.textContent = "OK";
+        setTimeout(() => copyBtn.textContent = "Copy", 1000);
+      };
+
+      const pasteBtn = document.createElement("button");
+      pasteBtn.textContent = "Paste";
+      pasteBtn.style.fontSize = "10px";
+      pasteBtn.style.padding = "2px 6px";
+      pasteBtn.onclick = async () => {
+        try {
+          const text = await navigator.clipboard.readText();
+          if (text && text.startsWith("#")) {
+            selected.color = text;
+            rebuild(); buildInspector();
+          } else {
+            throw new Error("Invalid hex");
+          }
+        } catch (e) {
+          // Fallback for file:// or permission denied
+          const val = prompt("Paste Hex Color (e.g. #ff0000):", selected.color);
+          if (val && val.startsWith("#")) {
+            selected.color = val;
+            rebuild(); buildInspector();
+          }
+        }
+      };
+
+      colRow.append(col, copyBtn, pasteBtn);
+
+      secAppearance.appendChild(Object.assign(document.createElement("div"), {
+        className: "control", innerHTML: "<label>Color</label>"
+      })).appendChild(colRow);
+
+      const blend = document.createElement("select");
+      ["over", "add", "multiply", "max"].forEach(b => {
+        const o = document.createElement("option");
+        o.value = b; o.textContent = b;
+        if (b === selected.blend) o.selected = true;
+        blend.appendChild(o);
+      });
+      blend.onchange = () => selected.blend = blend.value;
+      secAppearance.appendChild(Object.assign(document.createElement("div"), {
+        className: "control", innerHTML: "<label>Blend Mode</label>"
+      })).appendChild(blend);
+
+      addNumber(secAppearance, "Brightness", selected, "brightness", { min: 0, max: 3 });
+      controls.appendChild(secAppearance);
+
+      // SECTION 3: MOTION & SHAPE
+      const secMotion = document.createElement("div");
+      secMotion.className = "section";
+
+      addNumber(secMotion, "Speed", selected, "speed", { min: 0, max: 3 });
+      addNumber(secMotion, "Phase Offset", selected, "phase", { min: 0, max: 1 });
+
+      if (selected.type === "wave") {
+        addNumber(secMotion, "Wave Width", selected, "width", { min: 0.02, max: 0.5 });
+      }
+      if (selected.type === "center")
+        addNumber(secMotion, "Radius", selected, "radius", { min: 0.05, max: 0.6 });
+      if (selected.type === "sparkles") {
+        addNumber(secMotion, "Density", selected, "density", { min: 0, max: 0.5 });
+        addNumber(secMotion, "Intensity", selected, "intensity", { min: 0, max: 2 });
+      }
+      if (selected.type === "noise") {
+        addNumber(secMotion, "Scale (Width)", selected, "width", { min: 0.05, max: 1.0 });
+        addNumber(secMotion, "Scroll Speed", selected, "speed", { min: 0, max: 3 });
+      }
+      if (selected.type === "strobe") {
+        addNumber(secMotion, "Frequency (Speed)", selected, "speed", { min: 0.1, max: 5 });
+        addNumber(secMotion, "Duty Cycle (Width)", selected, "width", { min: 0.05, max: 0.5 });
+      }
+      controls.appendChild(secMotion);
+
+      // SECTION 4: ACTIONS
+      const secActions = document.createElement("div");
+      secActions.className = "section";
+
+      const dupBtn = document.createElement("button");
+      dupBtn.textContent = "Duplicate Layer";
+      dupBtn.style.width = "100%";
+      dupBtn.style.padding = "8px";
+      dupBtn.style.cursor = "pointer";
+      dupBtn.style.background = "#334155";
+      dupBtn.style.color = "#fff";
+      dupBtn.style.border = "none";
+      dupBtn.style.borderRadius = "4px";
+
+      dupBtn.onclick = () => {
+        const l = selected;
+        if (!l) return;
+        const copy = JSON.parse(JSON.stringify(l));
+        copy.id = crypto.randomUUID();
+        const idx = layers.indexOf(l);
+        layers.splice(idx + 1, 0, copy);
+        selected = copy; // Select the new copy
+        rebuild();
+        buildInspector();
+      };
+      secActions.appendChild(dupBtn);
+      controls.appendChild(secActions);
+    }
+
+    /* ================= SERIALIZE ================= */
+    function serializeLayers() {
+      const soloActive = layers.some(l => l.solo);
+      return layers.map(l => ({
+        type: l.type,
+        enabled: !l.muted && (!soloActive || l.solo),
+        params: {
+          speed: l.speed,
+          width: l.width,
+          radius: l.radius,
+          density: l.density,
+          intensity: l.intensity,
+          waveType: l.waveType
+        },
+        modulators: l.modulators,
+        color: l.color,
+        blend: l.blend,
+        brightness: l.brightness,
+        gamma: 1,
+        phase: l.phase
+      }));
+    }
+
+    /* ================= EXPORT ================= */
+
+
+    document.getElementById("saveBtn").onclick = () => {
+      const name = document.getElementById("exportName").value || "idle";
+      const data = serializeLayers();
+      const payload = JSON.stringify({ name: name, layers: data });
+
+      if (mqttClient.connected) {
+        mqttClient.publish("ledstrip/save", payload);
+        const btn = document.getElementById("saveBtn");
+        const original = btn.textContent;
+        btn.textContent = "Saved!";
+        setTimeout(() => btn.textContent = original, 1500);
+      } else {
+        alert("Not connected to MQTT!");
+      }
+    };
+    setInterval(() => {
+      if (!liveEnabled) return;
+      if (!mqttClient.connected) return;
+
+      mqttClient.publish(
+        MQTT_TOPIC,
+        JSON.stringify({
+          mode: "editor",
+          layers: serializeLayers()
+        })
+      );
+    }, 50);
+
+    /* ================= RENDER ================= */
+    // 1D Value Noise (Pseudo-random)
+    function fract(x) { return x - Math.floor(x); }
+    function hash(n) { return fract(Math.sin(n * 12.9898) * 43758.5453); }
+    function noise(x) {
+      const i = Math.floor(x);
+      const f = fract(x);
+      const u = f * f * (3.0 - 2.0 * f);
+      return hash(i) * (1.0 - u) + hash(i + 1.0) * u;
+    }
+
+    function evalModulator(val, mod, t) {
+      let osc = 0;
+      const p = (t * mod.rate + (mod.phase || 0)) % 1;
+
+      switch (mod.type) {
+        case "sine":
+          osc = Math.sin(p * TAU); // -1 to 1
+          break;
+        case "square":
+          osc = p < 0.5 ? 1 : -1;
+          break;
+        case "tri":
+          osc = p < 0.5 ? 4 * p - 1 : 3 - 4 * p; // Approx triangle
+          break;
+        default:
+          osc = 0;
+      }
+      return val + osc * mod.amp;
+    }
+
+    function applyModulators(l, t) {
+      // Create a shallow copy with computed properties
+      const res = { ...l };
+      if (!l.modulators || l.modulators.length === 0) return res;
+
+      l.modulators.forEach(m => {
+        if (m.target in res) {
+          res[m.target] = evalModulator(res[m.target], m, t);
+        }
+      });
+      return res;
+    }
+
+    function evalLayer(rawLayer, x, t) {
+      const l = applyModulators(rawLayer, t);
+
+      const ph = l.phase * TAU;
+      if (l.type === "background") return 0.25 * l.brightness;
+
+      if (l.type === "strobe") {
+        // Speed = Hz, Width = Duty Cycle (0-1)
+        const freq = l.speed > 0 ? l.speed * 4 : 0;
+        const duty = Math.max(0.01, Math.min(0.99, l.width * 2));
+
+        const period = freq > 0 ? 1 / freq : 9999;
+        const phaseT = (t + l.phase) % period;
+        return (phaseT < period * duty) ? l.brightness : 0;
+      }
+
+      if (l.type === "noise") {
+        // Width = Scale (Zoom), Speed = Scroll
+        const scale = l.width > 0 ? (1 / l.width) : 10;
+        const scroll = t * l.speed + ph;
+        const n = noise(x * scale + scroll);
+        return n * l.brightness;
+      }
+
+      if (l.type === "wave") {
+        let pos = 0;
+        if (l.waveType === "left") {
+          // Left: 1 -> 0
+          // range: -2*width to 1 + 2*width
+          const range = 1 + 4 * l.width;
+          const offset = 2 * l.width;
+          pos = ((1 - ((t * l.speed + ph) % 1)) * range) - offset;
+        } else if (l.waveType === "right") {
+          // Right: 0 -> 1
+          const range = 1 + 4 * l.width;
+          const offset = 2 * l.width;
+          pos = (((t * l.speed + ph) % 1) * range) - offset;
+        } else {
+          // Bounce
+          const p = (t * l.speed + ph) % 2;
+          pos = p < 1 ? p : 2 - p;
+        }
+        return Math.exp(-((x - pos) ** 2) / (2 * l.width * l.width)) * l.brightness;
+      }
+      if (l.type === "center") {
+        const r = 0.02 + smooth(.5 + .5 * Math.sin(t * l.speed + ph)) * l.radius;
+        return Math.exp(-((x - .5) ** 2) / (2 * r * r)) * l.brightness;
+      }
+      if (l.type === "sparkles") {
+        const seed = Math.sin((x * 37.7 + Math.floor((t + ph) * l.speed)) * 12.9898) * 43758.5453;
+        const rnd = seed - Math.floor(seed);
+        if (rnd > 1 - l.density) {
+          const life = ((t + ph) * l.speed + rnd * 10) % 1;
+          return Math.sin(life * Math.PI) * l.intensity * l.brightness;
+        }
+      }
+      return 0;
+    }
+
+    function render() {
+      const t = performance.now() / 1000;
+      const soloActive = layers.some(l => l.solo);
+
+      layers.forEach(l => {
+        // Evaluate JUST for the mini preview?
+        // Note: applyModulators is called inside evalLayer per pixel? NO, called ONCE per layer per frame will be faster
+        // But evalLayer is called 24 times for mini preview.
+        // It's cheap enough to call applyModulators inside evalLayer for now.
+
+        for (let i = 0; i < MINI; i++) {
+          const x = i / (MINI - 1);
+          const e = (l.muted || (soloActive && !l.solo)) ? 0 : evalLayer(l, x, t);
+          const [r, g, b] = hex(l.color);
+          l.mini[i].style.background = `rgb(${(r * e) | 0},${(g * e) | 0},${(b * e) | 0})`;
+        }
+      });
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      for (let i = 0; i < LEDS; i++) {
+        const x = i / (LEDS - 1);
+        let rgb = [0, 0, 0];
+        layers.forEach(rawLayer => {
+          if (rawLayer.muted || (soloActive && !rawLayer.solo)) return;
+
+          // Optimization: compute modulated layer once per frame, not per pixel
+          // But evalLayer calls applyModulators. Let's optimize slightly by computing l here?
+          // Actually, evalLayer is stateless except for time. 
+          // Wait, 'applyModulators' uses time 't'. So it returns the same values for all 'x'. 
+          // So we SHOULD compute it once.
+
+          const l = applyModulators(rawLayer, t);
+
+          // Helper to pass 'l' to evalLayer without re-computing?
+          // I will duplicate logic inside evalLayer manually here to avoid refactoring evalLayer signature too much
+          // Actually, let's just make evalLayer take 'l' (the computed one) and we pass 'x'?
+          // Problem: evalLayer computes 'pos' based on 'l.speed', 'l.width'.
+
+          // Let's rely on the fact that evalLayer internally calls applyModulators(rawLayer, t)
+          // It's 25 pixels * 3 layers = 75 calls. It's fine for JS.
+
+          const e = evalLayer(rawLayer, x, t);
+          const [r, g, b] = hex(l.color);
+
+          if (l.blend === "over") {
+            const a = Math.min(1, e);
+            rgb[0] = r * a + rgb[0] * (1 - a);
+            rgb[1] = g * a + rgb[1] * (1 - a);
+            rgb[2] = b * a + rgb[2] * (1 - a);
+          } else if (l.blend === "add") {
+            rgb[0] += r * e; rgb[1] += g * e; rgb[2] += b * e;
+          } else if (l.blend === "multiply") {
+            rgb[0] *= (r * e) / 255;
+            rgb[1] *= (g * e) / 255;
+            rgb[2] *= (b * e) / 255;
+          } else { // max
+            rgb[0] = Math.max(rgb[0], r * e);
+            rgb[1] = Math.max(rgb[1], g * e);
+            rgb[2] = Math.max(rgb[2], b * e);
+          }
+        });
+
+        ctx.beginPath();
+        ctx.arc(
+          i * (canvas.width / LEDS) + (canvas.width / LEDS) / 2,
+          canvas.height / 2, 10, 0, TAU
+        );
+        ctx.fillStyle = `rgb(${rgb[0] | 0},${rgb[1] | 0},${rgb[2] | 0})`;
+        ctx.fill();
+      }
+      requestAnimationFrame(render);
+    }
+    render();
+  </script>
+</body>
+
+</html>
