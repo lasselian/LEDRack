@@ -33,10 +33,6 @@ A powerful, layer-based LED strip animator and editor that runs on Raspberry Pi.
 ## 📦 Installation
 
 1.  **Clone the repo**
-    ```bash
-    git clone https://github.com/yourusername/led-animator.git
-    cd led-animator
-    ```
 
 2.  **Install Python Dependencies**
     ```bash
