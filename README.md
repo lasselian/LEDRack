@@ -49,13 +49,13 @@ A powerful, layer-based LED strip animator and editor that runs on Raspberry Pi.
     const MQTT_USER = "user";
     const MQTT_PASS = "pass";
     ```
-    *The Python backend `ledbar.py` will automatically read this file.*
+    *The Python backend `LEDRack.py` will automatically read this file.*
 
 ## 🚀 Usage
 
 1.  **Start the Backend (Root required for PWM)**
     ```bash
-    sudo python3 ledbar.py
+    sudo python3 LEDRack.py
     ```
 
 2.  **Open the Editor**
