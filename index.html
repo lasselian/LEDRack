@@ -250,7 +250,11 @@
       <div id="ledLeftPanel">
         <h1>Layers</h1>
         <div class="panel">
-          <button id="addLayer" style="width:100%;font-size:18px;font-weight:bold;padding:4px">+</button>
+          <div style="display:flex;gap:6px;margin-bottom:6px">
+            <button id="addLayer" style="flex:1;font-size:18px;font-weight:bold;padding:4px">+</button>
+            <button id="undoBtn" title="Undo (Ctrl+Z)" style="width:36px;font-size:15px;padding:4px;opacity:0.5" disabled>↩</button>
+            <button id="redoBtn" title="Redo (Ctrl+Y)" style="width:36px;font-size:15px;padding:4px;opacity:0.5" disabled>↪</button>
+          </div>
           <div id="layerStack" class="layer-stack"></div>
         </div>
 
@@ -749,6 +753,7 @@
       undoStack.push(captureState());
       if (undoStack.length > 50) undoStack.shift();
       redoStack.length = 0;
+      syncHistoryButtons();
     }
 
     function applyState(json) {
@@ -756,6 +761,16 @@
       selected = null;
       rebuild();
       buildInspector();
+      syncHistoryButtons();
+    }
+
+    function syncHistoryButtons() {
+      const u = document.getElementById("undoBtn");
+      const r = document.getElementById("redoBtn");
+      u.disabled = undoStack.length === 0;
+      u.style.opacity = undoStack.length === 0 ? "0.3" : "1";
+      r.disabled = redoStack.length === 0;
+      r.style.opacity = redoStack.length === 0 ? "0.3" : "1";
     }
 
     function undo() {
@@ -769,6 +784,9 @@
       undoStack.push(captureState());
       applyState(redoStack.pop());
     }
+
+    document.getElementById("undoBtn").onclick = undo;
+    document.getElementById("redoBtn").onclick = redo;
 
     document.addEventListener('keydown', e => {
       const mod = e.ctrlKey || e.metaKey;
