@@ -6,6 +6,7 @@
   <title>LED Animation Editor</title>
 
   <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <script src="https://unpkg.com/fabric@5.3.0/dist/fabric.min.js"></script>
   <script src="secrets.js"></script>
 
   <style>
@@ -52,11 +53,16 @@
       padding: 12px
     }
 
-    canvas {
+    #preview {
       width: 100%;
       background: #0b0d12;
       border: 1px solid var(--border);
       border-radius: 4px
+    }
+
+    /* Fabric.js creates an upper-canvas overlay - it MUST be transparent */
+    .upper-canvas {
+      background: transparent !important;
     }
 
     select,
@@ -209,6 +215,23 @@
       padding: 8px;
       background: #0b0d12;
     }
+
+    .mode-btn {
+      background: #242836;
+      color: #9aa1b2;
+      border: 1px solid var(--border);
+      padding: 8px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13px;
+      transition: all 0.2s;
+    }
+
+    .mode-btn.active {
+      background: var(--accent);
+      color: white;
+      border-color: var(--accent);
+    }
   </style>
 </head>
 
@@ -217,56 +240,201 @@
 
     <!-- LEFT -->
     <div>
-      <h1>Layers</h1>
-      <div class="panel">
-        <button id="addLayer" style="width:100%;font-size:18px;font-weight:bold;padding:4px">+</button>
-        <div id="layerStack" class="layer-stack"></div>
+      <div style="margin-bottom:15px; display:flex; gap:0;">
+        <button id="modeLed" class="mode-btn active"
+          style="flex:1; border-radius:4px 0 0 4px; border-right:none">LED</button>
+        <button id="modeEpaper" class="mode-btn" style="flex:1; border-radius:0 4px 4px 0;">E-PAPER</button>
       </div>
 
-      <div class="panel" style="margin-top:12px">
-        <button id="liveBtn" class="live-btn">
-          <span id="liveIcon">▶</span>
-          <span id="liveText">LIVE</span>
-          <span id="statusDot" style="width:8px;height:8px;border-radius:50%;background:#444;margin-left:auto"
-            title="Disconnected"></span>
-        </button>
+      <!-- LED LEFT PANEL -->
+      <div id="ledLeftPanel">
+        <h1>Layers</h1>
+        <div class="panel">
+          <button id="addLayer" style="width:100%;font-size:18px;font-weight:bold;padding:4px">+</button>
+          <div id="layerStack" class="layer-stack"></div>
+        </div>
+
+        <div class="panel" style="margin-top:12px">
+          <button id="liveBtn" class="live-btn">
+            <span id="liveIcon">▶</span>
+            <span id="liveText">LIVE</span>
+            <span id="statusDot" style="width:8px;height:8px;border-radius:50%;background:#444;margin-left:auto"
+              title="Disconnected"></span>
+          </button>
+
+          <button id="haErrorBtn"
+            style="width:100%;margin-top:8px;border-color:var(--danger);color:var(--danger);font-size:11px;opacity:0.7">
+            TEST HA-ERROR
+          </button>
+        </div>
       </div>
 
+      <!-- E-PAPER LEFT PANEL -->
+      <div id="epaperLeftPanel" style="display:none">
+        <h1>Objects</h1>
+        <div class="panel">
+          <div style="display:flex; gap:6px; margin-bottom:8px;">
+            <button id="epGroupSelected" style="flex:1; font-size:11px;" title="Group selected objects">📦
+              Group</button>
+            <button id="epUngroupSelected" style="flex:1; font-size:11px;" title="Ungroup">📤 Ungroup</button>
+          </div>
+          <div id="epaperStack" class="layer-stack"></div>
+        </div>
+      </div>
 
     </div>
 
     <!-- CENTER -->
     <div>
-      <h1>Preview</h1>
-      <div class="panel">
-        <canvas id="preview" width="760" height="90"></canvas>
-      </div>
 
-      <div class="panel" style="margin-top:12px">
-        <div style="display:flex;gap:10px;align-items:flex-end">
-          <div style="flex:1">
-            <label style="font-size:12px;color:var(--muted)">Animation Name</label>
-            <input id="exportName" value="idle" style="width:100%;margin-top:4px">
-          </div>
-          <button id="saveBtn" style="width:120px;background:var(--accent);border-color:var(--accent)">Save to
-            Device</button>
+      <!-- LED CENTER -->
+      <div id="ledCenterPanel">
+        <h1>Preview</h1>
+        <div class="panel">
+          <canvas id="preview" width="760" height="90"></canvas>
         </div>
 
-        <div style="margin-top:10px">
-          <label style="font-size:12px;color:var(--muted)">Saved Presets</label>
-          <div id="presetList"
-            style="margin-top:4px;height:280px;background:#0b0d12;border:1px solid var(--border);border-radius:4px;overflow-y:auto;padding:4px">
+        <div class="panel" style="margin-top:12px">
+          <div style="display:flex;gap:10px;align-items:flex-end">
+            <div style="flex:1">
+              <label style="font-size:12px;color:var(--muted)">Animation Name</label>
+              <input id="exportName" value="" placeholder="Animation name…" style="width:100%;margin-top:4px">
+            </div>
+            <button id="saveBtn" style="width:120px;background:var(--accent);border-color:var(--accent)">Save to
+              Device</button>
+          </div>
+
+          <div style="margin-top:10px">
+            <label style="font-size:12px;color:var(--muted)">Saved Presets</label>
+            <div id="presetList"
+              style="margin-top:4px;height:280px;background:#0b0d12;border:1px solid var(--border);border-radius:4px;overflow-y:auto;padding:4px">
+            </div>
           </div>
         </div>
       </div>
+
+      <!-- E-PAPER CENTER -->
+      <div id="epaperCenterPanel" style="display:none">
+        <h1>E-Paper Canvas</h1>
+        <div class="panel"
+          style="background:var(--bg); padding:16px; display:flex; justify-content:center; align-items:center;">
+          <!-- Fabric JS Canvas wrapper - scaled 2x for easier editing -->
+          <canvas id="epCanvas" width="500" height="244"
+            style="border:2px solid var(--border); border-radius:4px; box-shadow: 0 4px 20px rgba(0,0,0,0.4);"></canvas>
+        </div>
+
+        <!-- ═══════════════════════════════════════ -->
+        <!-- PANEL: TOOLS -->
+        <!-- ═══════════════════════════════════════ -->
+        <div class="panel" style="margin-top:12px">
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;">
+            <span
+              style="font-size:11px; text-transform:uppercase; letter-spacing:1px; color:var(--muted); font-weight:600;">🎨
+              Tools</span>
+            <button id="epNewDrawBtn" style="font-size:9px; padding:3px 8px; display:none;" title="New Draw Layer">+ New
+              Layer</button>
+          </div>
+
+          <!-- Create Section -->
+          <div style="margin-bottom:12px;">
+            <div
+              style="font-size:9px; text-transform:uppercase; letter-spacing:0.5px; color:var(--muted); margin-bottom:6px; opacity:0.7;">
+              Create</div>
+            <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:4px;">
+              <button id="epBrushBtn" class="tool-btn" title="Freehand Draw"
+                style="padding:10px; font-size:16px;">🖌</button>
+              <button id="epAddText" class="tool-btn" title="Add Text"
+                style="padding:10px; font-size:14px; font-weight:bold;">T</button>
+              <button id="epAddImg" class="tool-btn" title="Add Image" style="padding:10px; font-size:16px;">🖼</button>
+              <button id="epFillBtn" class="tool-btn" title="Fill Background"
+                style="padding:10px; font-size:16px;">🪣</button>
+            </div>
+          </div>
+
+          <!-- Shapes Section -->
+          <div style="margin-bottom:12px;">
+            <div
+              style="font-size:9px; text-transform:uppercase; letter-spacing:0.5px; color:var(--muted); margin-bottom:6px; opacity:0.7;">
+              Shapes</div>
+            <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:4px;">
+              <button id="epAddRect" class="tool-btn" title="Rectangle" style="padding:10px; font-size:16px;">▢</button>
+              <button id="epAddCircle" class="tool-btn" title="Circle" style="padding:10px; font-size:16px;">○</button>
+              <button id="epAddLine" class="tool-btn" title="Line" style="padding:10px; font-size:16px;">╱</button>
+              <button id="epAddArrow" class="tool-btn" title="Arrow" style="padding:10px; font-size:16px;">→</button>
+            </div>
+          </div>
+
+          <!-- Color Section -->
+          <div>
+            <div
+              style="font-size:9px; text-transform:uppercase; letter-spacing:0.5px; color:var(--muted); margin-bottom:6px; opacity:0.7;">
+              Color</div>
+            <div style="display:flex; gap:6px;">
+              <button id="epColorBlack" class="ep-color-btn"
+                style="flex:1; height:32px; background:#000; color:#fff; border:2px solid #3b82f6; border-radius:6px; font-size:11px;">Black</button>
+              <button id="epColorWhite" class="ep-color-btn"
+                style="flex:1; height:32px; background:#fff; color:#000; border:2px solid transparent; border-radius:6px; font-size:11px;">White</button>
+              <button id="epColorRed" class="ep-color-btn"
+                style="flex:1; height:32px; background:#ff0000; color:#fff; border:2px solid transparent; border-radius:6px; font-size:11px;">Red</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ═══════════════════════════════════════ -->
+        <!-- PANEL: EXPORT & PRESETS -->
+        <!-- ═══════════════════════════════════════ -->
+        <div class="panel" style="margin-top:12px">
+          <div
+            style="font-size:11px; text-transform:uppercase; letter-spacing:1px; color:var(--muted); font-weight:600; margin-bottom:12px;">
+            📤 Export & Presets</div>
+
+          <!-- Send to Screen (Primary Action) -->
+          <button id="epSendBtn"
+            style="width:100%; padding:12px; margin-bottom:12px; background:linear-gradient(135deg, #3b82f6 0%, #2563eb 100%); border:none; border-radius:8px; font-size:13px; font-weight:600; color:#fff; cursor:pointer; box-shadow:0 4px 12px rgba(59, 130, 246, 0.3); transition:all 0.2s;">
+            📺 Send to Screen
+          </button>
+
+          <!-- Save Section -->
+          <div
+            style="display:flex; gap:8px; margin-bottom:12px; padding-bottom:12px; border-bottom:1px solid rgba(255,255,255,0.06);">
+            <input id="epName" value="scene1" placeholder="Scene name..."
+              style="flex:1; padding:8px 10px; font-size:12px; border-radius:6px; background:#0b0d12;">
+            <button id="epSaveBtn" style="padding:8px 16px; font-size:12px; border-radius:6px;">💾 Save</button>
+          </div>
+
+          <!-- Saved Scenes List -->
+          <div>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <span
+                style="font-size:10px; text-transform:uppercase; letter-spacing:0.5px; color:var(--muted); opacity:0.7;">Saved
+                Scenes</span>
+            </div>
+            <div id="epPresetList"
+              style="height:150px; background:#0b0d12; border:1px solid var(--border); border-radius:6px; overflow-y:auto; padding:4px;">
+            </div>
+          </div>
+        </div>
+      </div>
+
     </div>
 
     <!-- RIGHT -->
     <div>
-      <h1>Inspector</h1>
-      <div class="panel">
-        <div id="layerControls" class="controls">
-          <em style="color:var(--muted)">Select a layer</em>
+      <div id="ledRightPanel">
+        <h1>Inspector</h1>
+        <div class="panel">
+          <div id="layerControls" class="controls">
+            <em style="color:var(--muted)">Select a layer</em>
+          </div>
+        </div>
+      </div>
+
+      <div id="epaperRightPanel" style="display:none">
+        <h1>Object Properties</h1>
+        <div class="panel">
+          <div id="epInspector" class="controls">
+            <em style="color:var(--muted)">Select an object on canvas</em>
+          </div>
         </div>
       </div>
     </div>
@@ -322,6 +490,10 @@
         updateStatus(true);
         mqttClient.subscribe(MQTT_PRESETS);
         mqttClient.subscribe(MQTT_MODE);
+        mqttClient.subscribe("ledstrip/load_data");
+        // E-Paper
+        mqttClient.subscribe(MQTT_EP_LIST);
+        mqttClient.subscribe(MQTT_EP_LOAD);
       });
 
       mqttClient.on("offline", () => updateStatus(false));
@@ -329,6 +501,7 @@
 
       mqttClient.on("message", (topic, message) => {
         const payload = message.toString();
+
         if (topic === MQTT_PRESETS) {
           try {
             const presets = JSON.parse(payload);
@@ -337,6 +510,48 @@
         } else if (topic === MQTT_MODE) {
           currentMode = payload;
           updatePresetHighlight();
+        } else if (topic === "ledstrip/load_data") {
+          try {
+            const data = JSON.parse(payload);
+            if (data.layers) {
+              console.log("Received layers:", data.layers);
+              pushHistory();
+              // Reconstruct Layer objects
+              layers = data.layers.map(l => {
+                const newL = new Layer(l.type);
+                Object.assign(newL, l);
+                // FIX: Unpack params back to top level properties
+                if (l.params) Object.assign(newL, l.params);
+                return newL;
+              });
+              rebuild();
+              if (layers.length > 0) {
+                selected = layers[0];
+                buildInspector();
+              }
+            }
+          } catch (e) { console.error("Load failed", e); }
+        }
+
+        // E-PAPER HANDLERS
+        if (topic === MQTT_EP_LIST) {
+          try {
+            const list = JSON.parse(payload);
+            renderEpPresets(list);
+          } catch (e) { console.error("EP List error", e); }
+        }
+        if (topic === MQTT_EP_LOAD) {
+          try {
+            const data = JSON.parse(payload);
+            console.log("Loading E-Paper scene:", data.name);
+            if (data.data && epCanvas) {
+              epCanvas.loadFromJSON(JSON.parse(data.data), () => {
+                epCanvas.renderAll();
+                rebuildEpLayers();
+              });
+              document.getElementById("epName").value = data.name;
+            }
+          } catch (e) { console.error("EP Load error", e); }
         }
       });
     }
@@ -346,25 +561,126 @@
     function updatePresetHighlight() {
       const el = document.getElementById("presetList");
       Array.from(el.children).forEach(div => {
-        if (div.textContent === currentMode) div.classList.add("selected");
+        // The div now contains a label and a button, so check the label's textContent
+        const label = div.querySelector('span:first-child');
+        if (label && label.textContent === currentMode) div.classList.add("selected");
         else div.classList.remove("selected");
       });
     }
 
+    // E-PAPER LIST RENDERER
+    function renderEpPresets(list) {
+      const el = document.getElementById("epPresetList");
+      el.innerHTML = "";
+      list.forEach(name => {
+        const div = document.createElement("div");
+        div.className = "layer-card";
+        div.style.display = "flex";
+        div.style.justifyContent = "space-between";
+        div.style.alignItems = "center";
+        div.style.cursor = "pointer";
+
+        const label = document.createElement("span");
+        label.textContent = name;
+        label.onclick = () => {
+          // Request load
+          console.log("Requesting EP load:", name);
+          mqttClient.publish("ledstrip/epaper/req_load", JSON.stringify({ name: name }));
+        };
+
+        const delBtn = document.createElement("span");
+        delBtn.textContent = "✕";
+        delBtn.style.color = "var(--danger)";
+        delBtn.onclick = (e) => {
+          e.stopPropagation();
+          if (confirm("Delete picture '" + name + "'?")) {
+            mqttClient.publish("ledstrip/epaper/delete", JSON.stringify({ name: name }));
+          }
+        };
+
+        div.append(label, delBtn);
+        el.appendChild(div);
+      });
+    }
+
+    let knownPresets = [];
+
     function renderPresets(list) {
+      knownPresets = list;
       const el = document.getElementById("presetList");
       el.innerHTML = "";
       list.forEach(name => {
         const div = document.createElement("div");
-        div.textContent = name;
         div.className = "layer-card" + (name === currentMode ? " selected" : ""); // reuse style
-        div.style.cursor = "pointer";
+        div.style.display = "flex";
+        div.style.flexDirection = "row"; // FIX: Override column layout
+        div.style.justifyContent = "space-between";
+        div.style.alignItems = "center";
+        div.style.cursor = "pointer"; // Hand cursor for whole row
+
+        // Row Click = Play
         div.onclick = () => {
+          console.log("Playing preset:", name);
           mqttClient.publish("ledstrip/mode", name);
-          currentMode = name; // Optimistic update
+          currentMode = name;
           updatePresetHighlight();
         };
-        // Add a small delete button or play icon if we wanted, for now just name
+
+        const label = document.createElement("span");
+        label.textContent = name;
+        label.style.fontWeight = "500";
+        label.style.flex = "1";
+
+        // ACTION CONTAINER
+        const actions = document.createElement("div");
+        actions.style.display = "flex";
+        actions.style.gap = "8px";
+        actions.style.alignItems = "center";
+
+        // LOAD BTN (Green Icon)
+        const loadBtn = document.createElement("span");
+        loadBtn.innerHTML = "📂"; // Or could use specific SVG/Icon if preferred
+        loadBtn.title = "Load into Editor";
+        loadBtn.style.cursor = "pointer";
+        loadBtn.style.color = "#4ade80"; // Green
+        loadBtn.style.textAlign = "center";
+        loadBtn.style.padding = "2px 4px";
+        loadBtn.style.borderRadius = "4px";
+
+        loadBtn.onmouseover = () => { loadBtn.style.background = "rgba(74, 222, 128, 0.1)"; };
+        loadBtn.onmouseout = () => { loadBtn.style.background = "transparent"; };
+
+        loadBtn.onclick = (e) => {
+          e.stopPropagation();
+          console.log("Requesting load for:", name);
+          const payload = JSON.stringify({ name: name });
+          mqttClient.publish("ledstrip/request_load", payload);
+        };
+
+        // DELETE BTN (Red X)
+        const delBtn = document.createElement("span");
+        delBtn.textContent = "✕";
+        delBtn.title = "Delete Preset";
+        delBtn.style.cursor = "pointer";
+        delBtn.style.color = "#ef4444"; // Red
+        delBtn.style.fontWeight = "bold";
+        delBtn.style.padding = "2px 4px";
+        delBtn.style.borderRadius = "4px";
+
+        delBtn.onmouseover = () => { delBtn.style.background = "rgba(239, 68, 68, 0.1)"; };
+        delBtn.onmouseout = () => { delBtn.style.background = "transparent"; };
+
+        delBtn.onclick = (e) => {
+          e.stopPropagation();
+          if (confirm(`Are you sure you want to delete '${name}'?`)) {
+            console.log("Requesting delete for:", name);
+            const payload = JSON.stringify({ name: name });
+            mqttClient.publish("ledstrip/delete_preset", payload);
+          }
+        };
+
+        actions.append(loadBtn, delBtn);
+        div.append(label, actions);
         el.appendChild(div);
       });
     }
@@ -377,6 +693,12 @@
       liveEnabled = !liveEnabled;
       liveBtn.classList.toggle("active", liveEnabled);
       liveIcon.textContent = liveEnabled ? "⏸" : "▶";
+    };
+
+    document.getElementById("haErrorBtn").onclick = () => {
+      if (confirm("Test HA Error Screen?")) {
+        mqttClient.publish("ledstrip/mode", "ha_error");
+      }
     };
 
     /* ================= CORE ================= */
@@ -415,8 +737,83 @@
     const stack = document.getElementById("layerStack");
     const controls = document.getElementById("layerControls");
 
+    /* ================= UNDO / REDO ================= */
+    const undoStack = [];
+    const redoStack = [];
+
+    function captureState() {
+      return JSON.stringify(layers);
+    }
+
+    function pushHistory() {
+      undoStack.push(captureState());
+      if (undoStack.length > 50) undoStack.shift();
+      redoStack.length = 0;
+    }
+
+    function applyState(json) {
+      layers = JSON.parse(json).map(l => Object.assign(new Layer(l.type), l));
+      selected = null;
+      rebuild();
+      buildInspector();
+    }
+
+    function undo() {
+      if (!undoStack.length) return;
+      redoStack.push(captureState());
+      applyState(undoStack.pop());
+    }
+
+    function redo() {
+      if (!redoStack.length) return;
+      undoStack.push(captureState());
+      applyState(redoStack.pop());
+    }
+
+    document.addEventListener('keydown', e => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      if (e.key === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+      if (e.key === 'y' || (e.key === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
+    });
+
+    /* ================= APP MODE ================= */
+    let APP_MODE = "LED"; // "LED" or "EPAPER"
+
+    document.getElementById("modeLed").onclick = () => setAppMode("LED");
+    document.getElementById("modeEpaper").onclick = () => setAppMode("EPAPER");
+
+    function setAppMode(mode) {
+      APP_MODE = mode;
+
+      // Buttons
+      document.getElementById("modeLed").classList.toggle("active", mode === "LED");
+      document.getElementById("modeEpaper").classList.toggle("active", mode === "EPAPER");
+
+      // Panels
+      const ledDisp = mode === "LED" ? "block" : "none";
+      const epDisp = mode === "EPAPER" ? "block" : "none";
+
+      // Left
+      document.getElementById("ledLeftPanel").style.display = ledDisp;
+      document.getElementById("epaperLeftPanel").style.display = epDisp;
+
+      // Center
+      document.getElementById("ledCenterPanel").style.display = ledDisp;
+      document.getElementById("epaperCenterPanel").style.display = epDisp;
+
+      // Right
+      document.getElementById("ledRightPanel").style.display = ledDisp;
+      document.getElementById("epaperRightPanel").style.display = epDisp;
+
+      if (mode === "EPAPER") {
+        initEpaperCanvasIfNeeded();
+      }
+    }
+
     /* ================= UI ================= */
     document.getElementById("addLayer").onclick = () => {
+      pushHistory();
       layers.push(new Layer("wave"));
       rebuild();
     };
@@ -436,6 +833,7 @@
           const from = layers.findIndex(x => x.id === draggedId);
           const to = layers.findIndex(x => x.id === l.id);
           if (from < 0 || to < 0 || from === to) return;
+          pushHistory();
           const d = layers.splice(from, 1)[0];
           layers.splice(to, 0, d);
           rebuild();
@@ -464,6 +862,7 @@
         rm.className = "remove";
         rm.onclick = e => {
           e.stopPropagation();
+          pushHistory();
           layers = layers.filter(x => x !== l);
           if (selected === l) selected = null;
           rebuild(); buildInspector();
@@ -544,6 +943,8 @@
       r.min = n.min = min; r.max = n.max = max;
       r.step = n.step = step;
       r.value = n.value = obj[key];
+      r.addEventListener('mousedown', pushHistory);
+      n.addEventListener('focus', pushHistory);
       r.oninput = () => { obj[key] = +r.value; n.value = r.value };
       n.oninput = () => { obj[key] = +n.value; r.value = n.value };
       n.style.width = "70px"; // Wider for decimals
@@ -627,37 +1028,51 @@
         typeSel.appendChild(o);
       });
       typeSel.onchange = () => {
+        pushHistory();
         selected.type = typeSel.value;
-        selected.modulators = []; // clear mods on type change to recognize params safely
+        selected.modulators = [];
         rebuild(); buildInspector();
       };
       secHeader.appendChild(Object.assign(document.createElement("div"), {
         className: "control", innerHTML: "<label>Type</label>"
       })).appendChild(typeSel);
 
-      if (selected.type === "wave") {
+      if (selected.type === "wave" || selected.type === "noise") {
         const row = document.createElement("div");
         row.className = "control";
         row.style.display = "flex";
         row.style.gap = "4px";
-        ["bounce", "left", "right"].forEach(wt => {
+
+        // Setup options based on type
+        let opts = [];
+        if (selected.type === "wave") opts = ["bounce", "left", "right"];
+        else if (selected.type === "noise") opts = ["left", "right"];
+
+        opts.forEach(wt => {
           const btn = document.createElement("button");
           btn.textContent = wt.toUpperCase();
           btn.style.flex = "1";
           btn.style.fontSize = "11px";
           btn.style.cursor = "pointer";
+          // Default noise to left if undefined
+          if (selected.type === "noise" && !selected.waveType) selected.waveType = "left";
+
           if (selected.waveType === wt) {
             btn.style.background = "var(--accent)";
             btn.style.borderColor = "var(--accent)";
           }
           btn.onclick = () => {
+            pushHistory();
             selected.waveType = wt;
             rebuild(); buildInspector();
           };
           row.appendChild(btn);
         });
+
+        const labelText = selected.type === "wave" ? "Wave Motion" : "Direction";
+
         secHeader.appendChild(Object.assign(document.createElement("div"), {
-          className: "control", innerHTML: "<label>Wave Motion</label>"
+          className: "control", innerHTML: `<label>${labelText}</label>`
         })).appendChild(row);
       }
       controls.appendChild(secHeader);
@@ -675,6 +1090,7 @@
       const col = document.createElement("input");
       col.type = "color"; col.value = selected.color;
       col.style.flex = "1";
+      col.addEventListener('mousedown', pushHistory);
       col.oninput = () => selected.color = col.value;
 
       const copyBtn = document.createElement("button");
@@ -723,7 +1139,7 @@
         if (b === selected.blend) o.selected = true;
         blend.appendChild(o);
       });
-      blend.onchange = () => selected.blend = blend.value;
+      blend.onchange = () => { pushHistory(); selected.blend = blend.value; };
       secAppearance.appendChild(Object.assign(document.createElement("div"), {
         className: "control", innerHTML: "<label>Blend Mode</label>"
       })).appendChild(blend);
@@ -735,8 +1151,12 @@
       const secMotion = document.createElement("div");
       secMotion.className = "section";
 
-      addNumber(secMotion, "Speed", selected, "speed", { min: 0, max: 3 });
-      addNumber(secMotion, "Phase Offset", selected, "phase", { min: 0, max: 1 });
+      if (selected.type !== "background") {
+        if (selected.type !== "noise" && selected.type !== "strobe") {
+          addNumber(secMotion, "Speed", selected, "speed", { min: 0, max: 3 });
+        }
+        addNumber(secMotion, "Phase Offset", selected, "phase", { min: 0, max: 1 });
+      }
 
       if (selected.type === "wave") {
         addNumber(secMotion, "Wave Width", selected, "width", { min: 0.02, max: 0.5 });
@@ -774,11 +1194,12 @@
       dupBtn.onclick = () => {
         const l = selected;
         if (!l) return;
+        pushHistory();
         const copy = JSON.parse(JSON.stringify(l));
         copy.id = crypto.randomUUID();
         const idx = layers.indexOf(l);
         layers.splice(idx + 1, 0, copy);
-        selected = copy; // Select the new copy
+        selected = copy;
         rebuild();
         buildInspector();
       };
@@ -805,7 +1226,8 @@
         blend: l.blend,
         brightness: l.brightness,
         gamma: 1,
-        phase: l.phase
+        phase: l.phase,
+        waveType: l.waveType // Explicitly save at top level for easy restore
       }));
     }
 
@@ -813,31 +1235,40 @@
 
 
     document.getElementById("saveBtn").onclick = () => {
-      const name = document.getElementById("exportName").value || "idle";
-      const data = serializeLayers();
-      const payload = JSON.stringify({ name: name, layers: data });
-
-      if (mqttClient.connected) {
-        mqttClient.publish("ledstrip/save", payload);
-        const btn = document.getElementById("saveBtn");
-        const original = btn.textContent;
-        btn.textContent = "Saved!";
-        setTimeout(() => btn.textContent = original, 1500);
-      } else {
-        alert("Not connected to MQTT!");
+      const name = document.getElementById("exportName").value.trim();
+      if (!name) {
+        alert("Please enter a name for the animation.");
+        document.getElementById("exportName").focus();
+        return;
       }
+      if (knownPresets.includes(name) && !confirm(`"${name}" already exists — overwrite it?`)) {
+        return;
+      }
+      if (!mqttClient.connected) {
+        alert("Not connected to MQTT!");
+        return;
+      }
+      const payload = JSON.stringify({ name, layers: serializeLayers() });
+      mqttClient.publish("ledstrip/save", payload);
+      const btn = document.getElementById("saveBtn");
+      const original = btn.textContent;
+      btn.textContent = "Saved!";
+      setTimeout(() => btn.textContent = original, 1500);
     };
+    let lastPublishedLayers = "";
+    let lastPublishTime = 0;
+    const LIVE_KEEPALIVE_MS = 500; // republish at least this often to keep Pi in editor mode
     setInterval(() => {
-      if (!liveEnabled) return;
-      if (!mqttClient.connected) return;
-
-      mqttClient.publish(
-        MQTT_TOPIC,
-        JSON.stringify({
-          mode: "editor",
-          layers: serializeLayers()
-        })
-      );
+      if (!liveEnabled || !mqttClient?.connected) return;
+      const layersData = serializeLayers();
+      const serialized = JSON.stringify(layersData);
+      const now = Date.now();
+      const changed = serialized !== lastPublishedLayers;
+      const keepalive = (now - lastPublishTime) >= LIVE_KEEPALIVE_MS;
+      if (!changed && !keepalive) return;
+      lastPublishedLayers = serialized;
+      lastPublishTime = now;
+      mqttClient.publish(MQTT_TOPIC, JSON.stringify({ mode: "editor", layers: layersData }));
     }, 50);
 
     /* ================= RENDER ================= */
@@ -903,7 +1334,11 @@
       if (l.type === "noise") {
         // Width = Scale (Zoom), Speed = Scroll
         const scale = l.width > 0 ? (1 / l.width) : 10;
-        const scroll = t * l.speed + ph;
+
+        let spd = l.speed;
+        if (l.waveType === "right") spd = -spd; // Invert for Right
+
+        const scroll = t * spd + ph;
         const n = noise(x * scale + scroll);
         return n * l.brightness;
       }
@@ -1016,6 +1451,924 @@
       requestAnimationFrame(render);
     }
     render();
+    /* ================= E-PAPER LOGIC ================= */
+    let epCanvas = null;
+    let epBgColor = "#ffffff"; // Default white
+    let epCurrentColor = "#000000"; // Default black (shared by all tools)
+    // Topics
+    const MQTT_EP_PREVIEW = "ledstrip/epaper/preview";
+    const MQTT_EP_SAVE = "ledstrip/epaper/save";
+    const MQTT_EP_LIST = "ledstrip/epaper/list"; // Receive list
+    const MQTT_EP_REQ = "ledstrip/epaper/req_list";
+    const MQTT_EP_LOAD = "ledstrip/epaper/load";
+
+    function initEpaperCanvasIfNeeded() {
+      if (epCanvas) return;
+
+      console.log("Initializing Fabric.js for E-Paper...");
+      epCanvas = new fabric.Canvas('epCanvas', {
+        backgroundColor: '#ffffff',
+        selection: true
+      });
+
+      // Ensure 2x scale for easier editing (will be downscaled on export)
+      epCanvas.setWidth(500);
+      epCanvas.setHeight(244);
+
+      // Sync Layers on Change
+      epCanvas.on('object:added', rebuildEpLayers);
+      epCanvas.on('object:removed', rebuildEpLayers);
+      epCanvas.on('object:modified', () => {
+        rebuildEpLayers();
+        const active = epCanvas.getActiveObject();
+        if (active) buildEpInspector(active);
+      });
+      // Live transform updates
+      epCanvas.on('object:moving', (e) => buildEpInspector(e.target));
+      epCanvas.on('object:scaling', (e) => buildEpInspector(e.target));
+      epCanvas.on('object:rotating', (e) => buildEpInspector(e.target));
+
+      epCanvas.on('selection:created', onEpSelect);
+      epCanvas.on('selection:updated', onEpSelect);
+      epCanvas.on('selection:cleared', () => {
+        buildEpInspector(null);
+      });
+
+      setupEpTools();
+
+      // Request existing saved pictures
+      mqttClient.publish(MQTT_EP_REQ, "1");
+    }
+
+    function setupEpTools() {
+      // Color Swatch Buttons
+      const colorBtns = {
+        black: document.getElementById("epColorBlack"),
+        white: document.getElementById("epColorWhite"),
+        red: document.getElementById("epColorRed")
+      };
+
+      function setEpColor(color) {
+        epCurrentColor = color;
+        // Update button borders
+        Object.values(colorBtns).forEach(btn => btn.style.borderColor = "transparent");
+        if (color === "#000000") colorBtns.black.style.borderColor = "#3b82f6";
+        else if (color === "#ffffff") colorBtns.white.style.borderColor = "#3b82f6";
+        else if (color === "#ff0000") colorBtns.red.style.borderColor = "#3b82f6";
+
+        // Update brush if drawing
+        if (epCanvas && epCanvas.isDrawingMode && epCanvas.freeDrawingBrush) {
+          epCanvas.freeDrawingBrush.color = color;
+        }
+        // Update selected object
+        const active = epCanvas ? epCanvas.getActiveObject() : null;
+        if (active) {
+          if (active.type === 'i-text' || active.type === 'text') {
+            active.set('fill', color);
+          } else if (active.type === 'path') {
+            active.set('stroke', color);
+          } else {
+            active.set('fill', color);
+          }
+          epCanvas.renderAll();
+        }
+      }
+
+      colorBtns.black.onclick = () => setEpColor("#000000");
+      colorBtns.white.onclick = () => setEpColor("#ffffff");
+      colorBtns.red.onclick = () => setEpColor("#ff0000");
+
+      // Drawing layer grouping
+      let currentDrawGroup = null;
+
+      // Helper: Deactivate brush mode
+      function deactivateBrush() {
+        if (epCanvas.isDrawingMode) {
+          epCanvas.isDrawingMode = false;
+          document.getElementById("epBrushBtn").style.background = "#0b0d12";
+          document.getElementById("epNewDrawBtn").style.display = "none";
+        }
+      }
+
+      // Brush
+      document.getElementById("epBrushBtn").onclick = () => {
+        epCanvas.isDrawingMode = !epCanvas.isDrawingMode;
+        const isOn = epCanvas.isDrawingMode;
+        document.getElementById("epBrushBtn").style.background = isOn ? "var(--accent)" : "#0b0d12";
+        document.getElementById("epNewDrawBtn").style.display = isOn ? "block" : "none";
+
+        if (isOn) {
+          epCanvas.freeDrawingBrush = new fabric.PencilBrush(epCanvas);
+          epCanvas.freeDrawingBrush.color = epCurrentColor;
+          epCanvas.freeDrawingBrush.width = 3;
+
+          // Create initial draw group if none exists
+          if (!currentDrawGroup) {
+            currentDrawGroup = new fabric.Group([], {
+              left: 0, top: 0,
+              selectable: true,
+              evented: true
+            });
+            currentDrawGroup._customType = 'drawGroup';
+            epCanvas.add(currentDrawGroup);
+          }
+        }
+      };
+
+      // New Draw Layer button
+      document.getElementById("epNewDrawBtn").onclick = () => {
+        // Finish current group and start a new one
+        currentDrawGroup = new fabric.Group([], {
+          left: 0, top: 0,
+          selectable: true,
+          evented: true
+        });
+        currentDrawGroup._customType = 'drawGroup';
+        epCanvas.add(currentDrawGroup);
+        rebuildEpLayers();
+      };
+
+      // Capture drawn paths and add to group
+      epCanvas.on('path:created', (e) => {
+        if (currentDrawGroup) {
+          const path = e.path;
+          // Remove the path from canvas (it was auto-added)
+          epCanvas.remove(path);
+          // Clone and add to group
+          path.clone((clonedPath) => {
+            currentDrawGroup.addWithUpdate(clonedPath);
+            epCanvas.renderAll();
+            rebuildEpLayers();
+          });
+        }
+      });
+
+      // Fill BG
+      document.getElementById("epFillBtn").onclick = () => {
+        deactivateBrush();
+        epCanvas.setBackgroundColor(epCurrentColor, epCanvas.renderAll.bind(epCanvas));
+        epBgColor = epCurrentColor;
+      };
+
+      // Add Text
+      document.getElementById("epAddText").onclick = () => {
+        deactivateBrush();
+        const text = new fabric.IText('Hello', {
+          left: 50,
+          top: 50,
+          fontFamily: 'Arial',
+          fill: epCurrentColor,
+          fontSize: 20
+        });
+        epCanvas.add(text);
+        epCanvas.setActiveObject(text);
+      };
+
+      // Add Image
+      document.getElementById("epAddImg").onclick = () => {
+        deactivateBrush();
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = 'image/*';
+        input.onchange = (e) => {
+          const file = e.target.files[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = (f) => {
+            const imgObj = new Image();
+            imgObj.src = f.target.result;
+            imgObj.onload = () => {
+              const imgInstance = new fabric.Image(imgObj);
+              imgInstance.scaleToWidth(100);
+              epCanvas.add(imgInstance);
+              epCanvas.setActiveObject(imgInstance);
+            }
+          };
+          reader.readAsDataURL(file);
+        };
+        input.click();
+      };
+
+      // ========== SHAPES ==========
+
+      // Rectangle
+      document.getElementById("epAddRect").onclick = () => {
+        deactivateBrush();
+        const rect = new fabric.Rect({
+          left: 50,
+          top: 30,
+          width: 80,
+          height: 50,
+          fill: 'transparent',
+          stroke: epCurrentColor,
+          strokeWidth: 2
+        });
+        epCanvas.add(rect);
+        epCanvas.setActiveObject(rect);
+      };
+
+      // Circle
+      document.getElementById("epAddCircle").onclick = () => {
+        deactivateBrush();
+        const circle = new fabric.Circle({
+          left: 50,
+          top: 30,
+          radius: 30,
+          fill: 'transparent',
+          stroke: epCurrentColor,
+          strokeWidth: 2
+        });
+        epCanvas.add(circle);
+        epCanvas.setActiveObject(circle);
+      };
+
+      // Line
+      document.getElementById("epAddLine").onclick = () => {
+        deactivateBrush();
+        const line = new fabric.Line([50, 50, 150, 100], {
+          stroke: epCurrentColor,
+          strokeWidth: 2
+        });
+        epCanvas.add(line);
+        epCanvas.setActiveObject(line);
+      };
+
+      // Arrow (Line with triangle head)
+      document.getElementById("epAddArrow").onclick = () => {
+        deactivateBrush();
+        // Create arrow as a group of line + triangle
+        const line = new fabric.Line([0, 15, 60, 15], {
+          stroke: epCurrentColor,
+          strokeWidth: 2
+        });
+        const triangle = new fabric.Triangle({
+          left: 55,
+          top: 5,
+          width: 20,
+          height: 20,
+          fill: epCurrentColor,
+          angle: 90
+        });
+        const arrow = new fabric.Group([line, triangle], {
+          left: 50,
+          top: 50
+        });
+        epCanvas.add(arrow);
+        epCanvas.setActiveObject(arrow);
+      };
+
+      // SEND TO SCREEN
+      document.getElementById("epSendBtn").onclick = () => {
+        // De-select everything to render clean image
+        epCanvas.discardActiveObject();
+        epCanvas.renderAll();
+
+        // Export to Base64 PNG - downscale to actual display size (250x122)
+        const dataURL = epCanvas.toDataURL({
+          format: 'png',
+          multiplier: 0.5  // 500x244 -> 250x122
+        });
+
+        // Remove header "data:image/png;base64,"
+        const base64Data = dataURL.replace(/^data:image\/(png|jpg);base64,/, "");
+
+        console.log("Sending E-Paper Preview...");
+        mqttClient.publish(MQTT_EP_PREVIEW, JSON.stringify({ image: base64Data }));
+      };
+
+      // SAVE SCENE
+      document.getElementById("epSaveBtn").onclick = () => {
+        const name = document.getElementById("epName").value || "scene";
+        const json = JSON.stringify(epCanvas.toJSON());
+
+        // Also render image for backend display support
+        // De-select to render clean
+        const active = epCanvas.getActiveObject();
+        epCanvas.discardActiveObject();
+        epCanvas.renderAll();
+
+        const dataURL = epCanvas.toDataURL({
+          format: 'png',
+          multiplier: 0.5
+        });
+        const base64Data = dataURL.replace(/^data:image\/(png|jpg);base64,/, "");
+
+        // Restore selection
+        if (active) {
+          epCanvas.setActiveObject(active);
+          epCanvas.renderAll();
+        }
+
+        console.log("Saving Scene:", name);
+        mqttClient.publish(MQTT_EP_SAVE, JSON.stringify({ name: name, data: json, image: base64Data }));
+      };
+
+      // ========== GROUPING ==========
+
+      // Group Selected Objects
+      document.getElementById("epGroupSelected").onclick = () => {
+        const activeObj = epCanvas.getActiveObject();
+        if (!activeObj) {
+          console.log("No selection to group");
+          return;
+        }
+
+        // If it's already a multi-selection (ActiveSelection)
+        if (activeObj.type === 'activeSelection') {
+          const objects = activeObj.getObjects();
+          if (objects.length < 2) return;
+
+          // Use Fabric's built-in toGroup() which handles positions correctly
+          const group = activeObj.toGroup();
+          group._customType = 'userGroup';
+
+          epCanvas.requestRenderAll();
+          rebuildEpLayers();
+        }
+      };
+
+      // Ungroup Selected
+      document.getElementById("epUngroupSelected").onclick = () => {
+        const activeObj = epCanvas.getActiveObject();
+        if (!activeObj || activeObj.type !== 'group') {
+          console.log("Select a group to ungroup");
+          return;
+        }
+
+        // Get the group's position and objects
+        const items = activeObj.getObjects();
+        const groupLeft = activeObj.left;
+        const groupTop = activeObj.top;
+
+        // Ungroup: add objects back to canvas at absolute positions
+        activeObj.toActiveSelection();
+        epCanvas.discardActiveObject();
+        epCanvas.requestRenderAll();
+        rebuildEpLayers();
+      };
+    }
+
+    function rebuildEpLayers() {
+      const stack = document.getElementById("epaperStack");
+      stack.innerHTML = "";
+
+      // Iterate objects in REVERSE (top to bottom visually)
+      const objs = epCanvas.getObjects().slice().reverse();
+
+      objs.forEach((obj, i) => {
+        const div = document.createElement("div");
+        div.className = "layer-card";
+        div.style.padding = "6px 8px";
+        div.style.fontSize = "12px";
+        div.style.display = "flex";
+        div.style.flexDirection = "row"; // Explicitly row layout
+        div.style.justifyContent = "space-between";
+        div.style.alignItems = "center";
+        div.style.alignItems = "center";
+        div.style.cursor = "grab";
+        div.draggable = true;
+
+        // Layer name
+        let typeIcon = "Unknown";
+        if (obj.type === 'i-text') typeIcon = "T " + (obj.text.length > 10 ? obj.text.substring(0, 10) + "…" : obj.text);
+        else if (obj.type === 'image') typeIcon = "🖼 Image";
+        else if (obj.type === 'path') typeIcon = "🖌 Stroke";
+        else if (obj.type === 'rect') typeIcon = "▢ Rectangle";
+        else if (obj.type === 'circle') typeIcon = "○ Circle";
+        else if (obj.type === 'line') typeIcon = "╱ Line";
+        else if (obj.type === 'triangle') typeIcon = "△ Triangle";
+        else if (obj.type === 'group' && obj._customType === 'drawGroup') typeIcon = "🖌 Draw";
+        else if (obj.type === 'group' && obj._customType === 'userGroup') typeIcon = "📁 Group (" + obj.getObjects().length + ")";
+        else if (obj.type === 'group') typeIcon = "→ Arrow";
+
+        const label = document.createElement("span");
+        label.textContent = typeIcon;
+        label.style.flex = "1";
+        label.style.overflow = "hidden";
+        label.style.textOverflow = "ellipsis";
+        label.style.whiteSpace = "nowrap";
+
+        // Delete button
+        const delBtn = document.createElement("span");
+        delBtn.textContent = "✕";
+        delBtn.style.color = "var(--danger)";
+        delBtn.style.cursor = "pointer";
+        delBtn.style.padding = "0 4px";
+        delBtn.style.marginLeft = "8px";
+        delBtn.title = "Delete";
+        delBtn.onclick = (e) => {
+          e.stopPropagation();
+          epCanvas.remove(obj);
+          epCanvas.renderAll();
+          rebuildEpLayers();
+        };
+
+        div.append(label, delBtn);
+
+        // Highlight if selected
+        const activeObj = epCanvas.getActiveObject();
+        if (activeObj === obj) {
+          div.classList.add("selected");
+        } else if (activeObj && activeObj.type === 'activeSelection') {
+          // Check if this object is part of the selection
+          if (activeObj.getObjects().includes(obj)) {
+            div.classList.add("selected");
+          }
+        }
+
+        // Click to select (with Shift for multi-select)
+        div.onclick = (e) => {
+          if (e.shiftKey) {
+            // Multi-select: add to or create ActiveSelection
+            const currentActive = epCanvas.getActiveObject();
+            if (currentActive && currentActive !== obj) {
+              let objectsToSelect = [];
+              if (currentActive.type === 'activeSelection') {
+                objectsToSelect = currentActive.getObjects();
+                if (!objectsToSelect.includes(obj)) {
+                  objectsToSelect.push(obj);
+                }
+              } else {
+                objectsToSelect = [currentActive, obj];
+              }
+              epCanvas.discardActiveObject();
+              const sel = new fabric.ActiveSelection(objectsToSelect, { canvas: epCanvas });
+              epCanvas.setActiveObject(sel);
+            } else {
+              epCanvas.setActiveObject(obj);
+            }
+          } else {
+            // Normal single select
+            epCanvas.setActiveObject(obj);
+          }
+          epCanvas.renderAll();
+          rebuildEpLayers();
+          buildEpInspector(epCanvas.getActiveObject());
+        };
+
+        // Drag-drop reordering
+        div.ondragstart = (e) => {
+          e.dataTransfer.setData("epLayerIndex", String(objs.length - 1 - i)); // real index
+        };
+        div.ondragover = (e) => e.preventDefault();
+        div.ondrop = (e) => {
+          e.preventDefault();
+          const fromIdx = parseInt(e.dataTransfer.getData("epLayerIndex"));
+          const toIdx = objs.length - 1 - i;
+          if (fromIdx === toIdx) return;
+
+          // Reorder in Fabric
+          const allObjs = epCanvas.getObjects();
+          const movedObj = allObjs[fromIdx];
+          if (!movedObj) return;
+
+          // Move to target position
+          if (toIdx > fromIdx) {
+            movedObj.moveTo(toIdx);
+          } else {
+            movedObj.moveTo(toIdx);
+          }
+          epCanvas.renderAll();
+          rebuildEpLayers();
+        };
+
+        stack.appendChild(div);
+      });
+    }
+
+    function onEpSelect(e) {
+      // Rebuild layers to show selection
+      rebuildEpLayers();
+      // Build inspector
+      if (e.selected && e.selected.length > 0) {
+        buildEpInspector(e.selected[0]);
+      } else {
+        buildEpInspector(null);
+      }
+    }
+
+    function buildEpInspector(obj) {
+      const el = document.getElementById("epInspector");
+      el.innerHTML = "";
+
+      if (!obj) {
+        el.innerHTML = `
+          <div style="text-align:center; padding:30px 10px; color:var(--muted)">
+            <div style="font-size:32px; margin-bottom:8px; opacity:0.3">🎯</div>
+            <div style="font-size:12px">Select an object to edit</div>
+          </div>
+        `;
+        return;
+      }
+
+      // Helper: Create Section
+      function createSection(title) {
+        const section = document.createElement("div");
+        section.style.cssText = `
+          background: linear-gradient(135deg, rgba(255,255,255,0.03) 0%, rgba(255,255,255,0.01) 100%);
+          border: 1px solid rgba(255,255,255,0.06);
+          border-radius: 8px;
+          padding: 12px;
+          margin-bottom: 10px;
+        `;
+        const header = document.createElement("div");
+        header.style.cssText = `
+          font-size: 10px;
+          text-transform: uppercase;
+          letter-spacing: 1px;
+          color: var(--muted);
+          margin-bottom: 10px;
+          font-weight: 600;
+        `;
+        header.textContent = title;
+        section.appendChild(header);
+        return section;
+      }
+
+      // Helper: Create Property Row
+      function createPropRow(label, value, editable = false) {
+        const row = document.createElement("div");
+        row.style.cssText = `
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          padding: 4px 0;
+          font-size: 12px;
+        `;
+        row.innerHTML = `
+          <span style="color:var(--muted)">${label}</span>
+          <span style="color:var(--text); font-weight:500">${value}</span>
+        `;
+        return row;
+      }
+
+      // ═══════════════════════════════════════
+      // SECTION: TRANSFORM
+      // ═══════════════════════════════════════
+      const transformSection = createSection("Transform");
+
+      const posGrid = document.createElement("div");
+      posGrid.style.cssText = "display:grid; grid-template-columns:1fr 1fr; gap:8px;";
+
+      const coords = [
+        { label: "X", value: Math.round(obj.left) },
+        { label: "Y", value: Math.round(obj.top) },
+        { label: "W", value: Math.round(obj.width * (obj.scaleX || 1)) },
+        { label: "H", value: Math.round(obj.height * (obj.scaleY || 1)) }
+      ];
+
+      coords.forEach(c => {
+        const cell = document.createElement("div");
+        cell.style.cssText = `
+          background: #0b0d12;
+          border-radius: 4px;
+          padding: 6px 8px;
+          display: flex;
+          justify-content: space-between;
+          font-size: 11px;
+        `;
+        cell.innerHTML = `
+          <span style="color:var(--muted)">${c.label}</span>
+          <span style="color:var(--text); font-weight:600">${c.value}</span>
+        `;
+        posGrid.appendChild(cell);
+      });
+
+      transformSection.appendChild(posGrid);
+
+      // Angle & Scale sliders
+      const sliderRow = document.createElement("div");
+      sliderRow.style.cssText = "margin-top:10px;";
+
+      // Mini slider helper
+      function addMiniSlider(parent, label, value, min, max, step, onChange) {
+        const row = document.createElement("div");
+        row.style.cssText = "display:flex; align-items:center; gap:8px; margin-bottom:6px;";
+        row.innerHTML = `
+          <span style="color:var(--muted); font-size:11px; width:50px">${label}</span>
+        `;
+        const slider = document.createElement("input");
+        slider.type = "range";
+        slider.min = min;
+        slider.max = max;
+        slider.step = step;
+        slider.value = value;
+        slider.style.cssText = "flex:1; accent-color:var(--accent);";
+        slider.oninput = () => onChange(parseFloat(slider.value));
+
+        const valSpan = document.createElement("span");
+        valSpan.style.cssText = "color:var(--text); font-size:11px; width:35px; text-align:right;";
+        valSpan.textContent = value;
+        slider.oninput = () => {
+          onChange(parseFloat(slider.value));
+          valSpan.textContent = slider.value;
+        };
+
+        row.append(slider, valSpan);
+        parent.appendChild(row);
+      }
+
+      addMiniSlider(sliderRow, "Angle", Math.round(obj.angle || 0), 0, 360, 1, (v) => {
+        obj.set("angle", v);
+        epCanvas.renderAll();
+      });
+      addMiniSlider(sliderRow, "Scale", (obj.scaleX || 1).toFixed(1), 0.1, 3, 0.1, (v) => {
+        obj.set({ scaleX: v, scaleY: v });
+        epCanvas.renderAll();
+      });
+      addMiniSlider(sliderRow, "Opacity", (obj.opacity || 1).toFixed(1), 0, 1, 0.1, (v) => {
+        obj.set("opacity", v);
+        epCanvas.renderAll();
+      });
+
+      transformSection.appendChild(sliderRow);
+      el.appendChild(transformSection);
+
+      // ═══════════════════════════════════════
+      // SECTION: IMAGE RENDERING
+      // ═══════════════════════════════════════
+      if (obj.type === 'image') {
+        const imgSection = createSection("Rendering"); // Re-use createSection helper
+
+        const modeRow = document.createElement("div");
+        modeRow.style.cssText = "display:flex; justify-content:space-between; align-items:center; font-size:12px;";
+        modeRow.innerHTML = `<span style="color:var(--muted)">Color Mode</span>`;
+
+        const modeSelect = document.createElement("select");
+        modeSelect.style.cssText = "background:#0b0d12; color:var(--text); border:1px solid rgba(255,255,255,0.1); border-radius:4px; padding:2px 6px; font-size:11px;";
+
+        // Check current filter state
+        const hasGray = obj.filters && obj.filters.some(f => f.type === "Grayscale");
+
+        const opts = ["Color (B/W/R)", "Grayscale (B/W)"];
+        opts.forEach(opt => {
+          const o = document.createElement("option");
+          o.value = opt;
+          o.textContent = opt;
+          if (opt.startsWith("Grayscale") && hasGray) o.selected = true;
+          if (opt.startsWith("Color") && !hasGray) o.selected = true;
+          modeSelect.appendChild(o);
+        });
+
+        modeSelect.onchange = () => {
+          const val = modeSelect.value;
+          if (val.startsWith("Grayscale")) {
+            // Add grayscale if not present
+            const exists = obj.filters && obj.filters.some(f => f.type === "Grayscale");
+            if (!exists) {
+              obj.filters.push(new fabric.Image.filters.Grayscale());
+            }
+          } else {
+            // Remove grayscale
+            if (obj.filters) {
+              obj.filters = obj.filters.filter(f => f.type !== "Grayscale");
+            }
+          }
+          obj.applyFilters();
+          epCanvas.renderAll();
+        };
+
+        modeRow.appendChild(modeSelect);
+        imgSection.appendChild(modeRow);
+        el.appendChild(imgSection);
+      }
+
+      // ═══════════════════════════════════════
+      // SECTION: APPEARANCE
+      // ═══════════════════════════════════════
+      const appearSection = createSection("Appearance");
+
+      const currentColor = obj.fill || obj.stroke || "#000000";
+
+      const colorRow = document.createElement("div");
+      colorRow.style.cssText = "display:flex; align-items:center; gap:8px; margin-bottom:8px;";
+      colorRow.innerHTML = `<span style="color:var(--muted); font-size:11px;">Color</span>`;
+
+      // Color swatches
+      const swatches = ["#000000", "#ffffff", "#ff0000"];
+      swatches.forEach(color => {
+        const swatch = document.createElement("div");
+        swatch.style.cssText = `
+          width: 24px;
+          height: 24px;
+          border-radius: 4px;
+          background: ${color};
+          border: 2px solid ${currentColor === color ? 'var(--accent)' : 'transparent'};
+          cursor: pointer;
+          transition: transform 0.1s, border-color 0.1s;
+          box-shadow: inset 0 0 0 1px rgba(255,255,255,0.1);
+        `;
+        swatch.onmouseenter = () => swatch.style.transform = "scale(1.1)";
+        swatch.onmouseleave = () => swatch.style.transform = "scale(1)";
+        swatch.onclick = () => {
+          if (obj.type === 'i-text' || obj.type === 'text') {
+            obj.set('fill', color);
+          } else if (obj.type === 'path') {
+            obj.set('stroke', color);
+          } else if (obj.type === 'group') {
+            // For groups (drawings), change stroke color on all child paths
+            obj.getObjects().forEach(child => {
+              if (child.type === 'path') {
+                child.set('stroke', color);
+              } else {
+                child.set('fill', color);
+              }
+            });
+          } else {
+            obj.set('fill', color);
+          }
+          epCanvas.renderAll();
+          buildEpInspector(obj); // Refresh
+        };
+        colorRow.appendChild(swatch);
+      });
+
+      // Current color display
+      const colorDisplay = document.createElement("div");
+      colorDisplay.style.cssText = `
+        margin-left: auto;
+        background: #0b0d12;
+        padding: 4px 10px;
+        border-radius: 4px;
+        font-size: 11px;
+        color: var(--text);
+        font-family: monospace;
+      `;
+      colorDisplay.textContent = currentColor;
+      colorRow.appendChild(colorDisplay);
+
+      appearSection.appendChild(colorRow);
+
+      // ═══════════════════════════════════════
+      // TEXT CONTROLS (only for text objects)
+      // ═══════════════════════════════════════
+      if (obj.type === 'i-text' || obj.type === 'text') {
+        const textControls = document.createElement("div");
+        textControls.style.cssText = "margin-top:12px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.06);";
+
+        // Font Family Selector
+        const fontRow = document.createElement("div");
+        fontRow.style.cssText = "display:flex; align-items:center; gap:8px; margin-bottom:8px;";
+        fontRow.innerHTML = `<span style="color:var(--muted); font-size:11px; width:40px;">Font</span>`;
+
+        const fontSelect = document.createElement("select");
+        fontSelect.style.cssText = "flex:1; font-size:11px; padding:4px;";
+        const fonts = ['Arial', 'Georgia', 'Courier New', 'Times New Roman', 'Verdana'];
+        fonts.forEach(f => {
+          const opt = document.createElement("option");
+          opt.value = f;
+          opt.textContent = f;
+          if (obj.fontFamily === f) opt.selected = true;
+          fontSelect.appendChild(opt);
+        });
+        fontSelect.onchange = () => {
+          obj.set('fontFamily', fontSelect.value);
+          epCanvas.renderAll();
+        };
+        fontRow.appendChild(fontSelect);
+        textControls.appendChild(fontRow);
+
+        // Font Size Slider
+        const sizeRow = document.createElement("div");
+        sizeRow.style.cssText = "display:flex; align-items:center; gap:8px; margin-bottom:8px;";
+        sizeRow.innerHTML = `<span style="color:var(--muted); font-size:11px; width:40px;">Size</span>`;
+
+        const sizeSlider = document.createElement("input");
+        sizeSlider.type = "range";
+        sizeSlider.min = 8;
+        sizeSlider.max = 48;
+        sizeSlider.value = obj.fontSize || 20;
+        sizeSlider.style.cssText = "flex:1; accent-color:var(--accent);";
+
+        const sizeVal = document.createElement("span");
+        sizeVal.style.cssText = "color:var(--text); font-size:11px; width:30px; text-align:right;";
+        sizeVal.textContent = obj.fontSize || 20;
+
+        sizeSlider.oninput = () => {
+          obj.set('fontSize', parseInt(sizeSlider.value));
+          sizeVal.textContent = sizeSlider.value;
+          epCanvas.renderAll();
+        };
+
+        sizeRow.append(sizeSlider, sizeVal);
+        textControls.appendChild(sizeRow);
+
+        // Bold / Italic Toggles
+        const styleRow = document.createElement("div");
+        styleRow.style.cssText = "display:flex; gap:6px;";
+
+        const boldBtn = document.createElement("button");
+        boldBtn.innerHTML = "<strong>B</strong>";
+        boldBtn.style.cssText = `flex:1; font-size:13px; ${obj.fontWeight === 'bold' ? 'background:var(--accent); border-color:var(--accent);' : ''}`;
+        boldBtn.onclick = () => {
+          const isBold = obj.fontWeight === 'bold';
+          obj.set('fontWeight', isBold ? 'normal' : 'bold');
+          epCanvas.renderAll();
+          buildEpInspector(obj);
+        };
+
+        const italicBtn = document.createElement("button");
+        italicBtn.innerHTML = "<em>I</em>";
+        italicBtn.style.cssText = `flex:1; font-size:13px; font-style:italic; ${obj.fontStyle === 'italic' ? 'background:var(--accent); border-color:var(--accent);' : ''}`;
+        italicBtn.onclick = () => {
+          const isItalic = obj.fontStyle === 'italic';
+          obj.set('fontStyle', isItalic ? 'normal' : 'italic');
+          epCanvas.renderAll();
+          buildEpInspector(obj);
+        };
+
+        styleRow.append(boldBtn, italicBtn);
+        textControls.appendChild(styleRow);
+
+        appearSection.appendChild(textControls);
+      }
+
+      // Object Type Badge
+      let typeName = obj.type;
+      if (obj.type === 'i-text') typeName = 'Text';
+      else if (obj.type === 'image') typeName = 'Image';
+      else if (obj.type === 'rect') typeName = 'Rectangle';
+      else if (obj.type === 'circle') typeName = 'Circle';
+      else if (obj.type === 'line') typeName = 'Line';
+      else if (obj.type === 'group' && obj._customType === 'drawGroup') typeName = 'Drawing';
+      else if (obj.type === 'group') typeName = 'Arrow';
+      else if (obj.type === 'path') typeName = 'Stroke';
+
+      const typeBadge = document.createElement("div");
+      typeBadge.style.cssText = `
+        display: inline-block;
+        background: rgba(59, 130, 246, 0.15);
+        color: #60a5fa;
+        padding: 4px 10px;
+        border-radius: 12px;
+        font-size: 10px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        margin-top: 10px;
+      `;
+      typeBadge.textContent = typeName;
+      appearSection.appendChild(typeBadge);
+
+      el.appendChild(appearSection);
+
+      // ═══════════════════════════════════════
+      // SECTION: ACTIONS
+      // ═══════════════════════════════════════
+      const actionSection = createSection("Actions");
+
+      // Main action buttons
+      const btnGrid = document.createElement("div");
+      btnGrid.style.cssText = "display:grid; grid-template-columns:1fr 1fr; gap:6px;";
+
+      function createActionBtn(icon, label, onClick, danger = false) {
+        const btn = document.createElement("button");
+        btn.innerHTML = `<span style="margin-right:4px">${icon}</span>${label}`;
+        btn.style.cssText = `
+          padding: 8px 10px;
+          font-size: 11px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          ${danger ? 'color:var(--danger); border-color:rgba(239,68,68,0.3);' : ''}
+        `;
+        btn.onclick = onClick;
+        return btn;
+      }
+
+      btnGrid.appendChild(createActionBtn("⬆", "Up", () => {
+        obj.bringForward();
+        epCanvas.requestRenderAll();
+        epCanvas.calcOffset();
+        rebuildEpLayers();
+      }));
+      btnGrid.appendChild(createActionBtn("⬇", "Down", () => {
+        obj.sendBackwards();
+        epCanvas.requestRenderAll();
+        epCanvas.calcOffset();
+        rebuildEpLayers();
+      }));
+      btnGrid.appendChild(createActionBtn("⧉", "Duplicate", () => {
+        obj.clone((cloned) => {
+          cloned.set({ left: obj.left + 15, top: obj.top + 15 });
+          epCanvas.add(cloned);
+          epCanvas.setActiveObject(cloned);
+          epCanvas.renderAll();
+          rebuildEpLayers();
+          buildEpInspector(cloned);
+        });
+      }));
+      btnGrid.appendChild(createActionBtn("✕", "Delete", () => {
+        epCanvas.remove(obj);
+        epCanvas.discardActiveObject();
+        epCanvas.renderAll();
+        rebuildEpLayers();
+        buildEpInspector(null);
+      }, true));
+
+      actionSection.appendChild(btnGrid);
+      el.appendChild(actionSection);
+    }
   </script>
 </body>
 
