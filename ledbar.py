@@ -2,7 +2,6 @@
 import time
 import math
 import json
-import copy
 import os
 import threading
 import base64
@@ -10,7 +9,6 @@ import io
 import paho.mqtt.client as mqtt
 import board
 import neopixel
-import paho.mqtt.client as mqtt
 
 # =====================
 # KONFIGURASJON
@@ -18,6 +16,10 @@ import paho.mqtt.client as mqtt
 NUM_LEDS = 25
 GPIO_PIN = board.D18
 BRIGHTNESS = 0.25
+
+# Anchor data files to the script directory so the service works
+# regardless of the working directory it is started from (e.g. systemd)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Defaults (will be overwritten by secrets.txt)
 MQTT_BROKER = "localhost"
@@ -27,9 +29,11 @@ MQTT_PASS = ""
 
 def load_secrets():
     global MQTT_BROKER, MQTT_PORT, MQTT_USER, MQTT_PASS
+    secrets_js = os.path.join(BASE_DIR, "secrets.js")
+    secrets_txt = os.path.join(BASE_DIR, "secrets.txt")
     try:
-        if os.path.exists("secrets.js"):
-            with open("secrets.js", "r") as f:
+        if os.path.exists(secrets_js):
+            with open(secrets_js, "r") as f:
                 for line in f:
                     if ":" in line:
                         # Simple parsing for JS object keys
@@ -43,9 +47,9 @@ def load_secrets():
                         elif key == "MQTT_USER": MQTT_USER = val
                         elif key == "MQTT_PASS": MQTT_PASS = val
             print(f"[SECRETS] Loaded from secrets.js (Broker: {MQTT_BROKER})")
-        elif os.path.exists("secrets.txt"):
+        elif os.path.exists(secrets_txt):
              # Fallback to old format just in case
-            with open("secrets.txt", "r") as f:
+            with open(secrets_txt, "r") as f:
                 for line in f:
                     if "=" in line:
                         key, val = line.strip().split("=", 1)
@@ -97,8 +101,8 @@ target_mode = "idle"
 
 
 saved_animations = {}
-ANIM_FILE = "animations.json"
-SCENES_FILE = "ep_scenes.json"
+ANIM_FILE = os.path.join(BASE_DIR, "animations.json")
+SCENES_FILE = os.path.join(BASE_DIR, "ep_scenes.json")
 
 editor_layers = []
 editor_last_update = 0.0
@@ -126,6 +130,9 @@ GLOBAL_STATE = [[0.0, 0.0, 0.0] for _ in range(NUM_LEDS)]
 # =====================
 
 HAS_EPD = False
+# Serializes access to the e-paper display: updates are dispatched from
+# multiple daemon threads and concurrent SPI access corrupts the panel.
+EPD_LOCK = threading.Lock()
 try:
     # Sticker says V4, so we prioritize V4!
     from waveshare_epd import epd2in13b_V4
@@ -148,6 +155,7 @@ def update_storage_display(data):
     if not HAS_EPD:
         return
 
+    EPD_LOCK.acquire()
     try:
         percent = float(data.get("percent", 0))
         containers = int(data.get("containers", 0))
@@ -239,11 +247,14 @@ def update_storage_display(data):
         
     except Exception as e:
         print(f"[EPD] Update failed: {e}")
+    finally:
+        EPD_LOCK.release()
 
 def show_alert_screen():
     if not HAS_EPD:
         return
 
+    EPD_LOCK.acquire()
     try:
         epd = EPD_MODULE.EPD()
         epd.init()
@@ -314,11 +325,14 @@ def show_alert_screen():
         
     except Exception as e:
         print(f"[EPD] Alert failed: {e}")
+    finally:
+        EPD_LOCK.release()
 
 def show_error_screen():
     if not HAS_EPD:
         return
 
+    EPD_LOCK.acquire()
     try:
         epd = EPD_MODULE.EPD()
         epd.init()
@@ -364,6 +378,8 @@ def show_error_screen():
         
     except Exception as e:
         print(f"[EPD] Error screen failed: {e}")
+    finally:
+        EPD_LOCK.release()
 
 
 # =====================
@@ -397,8 +413,14 @@ def smoothstep(x):
     return x * x * (3 - 2 * x)
 
 def hex_to_rgb(h):
-    h = h.lstrip("#")
-    return tuple(int(h[i:i+2], 16) for i in (0, 2, 4))
+    # Layer colors arrive over MQTT/JSON; never let a bad value crash the renderer
+    try:
+        h = h.lstrip("#")
+        if len(h) == 3:  # shorthand like "f00"
+            h = "".join(c * 2 for c in h)
+        return tuple(int(h[i:i+2], 16) for i in (0, 2, 4))
+    except (ValueError, AttributeError, IndexError):
+        return (0, 0, 0)
 
 # 1D Value Noise (Pseudo-random)
 def fract(x): return x - math.floor(x)
@@ -418,6 +440,17 @@ def load_animations():
             print(f"[DATA] Loaded {len(saved_animations)} animations")
         except Exception as e:
             print("[DATA] Load failed:", e)
+
+def find_animation(name):
+    # Exact match first, then case-insensitive fallback (mode payloads
+    # were historically lowercased while preset names keep their case)
+    if name in saved_animations:
+        return saved_animations[name]
+    lname = name.lower()
+    for key, layers in saved_animations.items():
+        if key.lower() == lname:
+            return layers
+    return None
 
 def save_animations():
     try:
@@ -552,7 +585,7 @@ def on_message(client, userdata, msg):
             data = json.loads(payload)
             name = data.get("name")
             layers = data.get("layers")
-            if name and layers:
+            if name and layers is not None:
                 saved_animations[name] = layers
                 save_animations()
                 print(f"[SAVE] Saved mode: {name}")
@@ -564,14 +597,21 @@ def on_message(client, userdata, msg):
         print(f"[DEBUG] Received storage payload: {msg.payload}")
         try:
             data = json.loads(msg.payload.decode())
-            update_storage_display(data)
+            # Run in background thread like the other EPD updates: a panel
+            # refresh takes ~15s and would block all other MQTT messages
+            t = threading.Thread(target=update_storage_display, args=(data,))
+            t.daemon = True
+            t.start()
         except Exception as e:
             print(f"Error parsing display data: {e}")
         return
 
     if msg.topic == TOPIC_MODE:
-        mode = payload.strip().lower()
-        
+        # Built-in modes are matched case-insensitively; the raw name is kept
+        # so saved animations with mixed-case names still resolve
+        raw_mode = payload.strip()
+        mode = raw_mode.lower()
+
         if mode == "alert":
             print("[MODE] ALERT TRIGGERED!")
             target_mode = "alert" # Update LEDs immediately
@@ -590,8 +630,9 @@ def on_message(client, userdata, msg):
             t.start()
             return
 
-        target_mode = mode
+        target_mode = mode if mode in ("error", "idle") else raw_mode
         print(f"[MODE] → {target_mode}")
+        return
 
     # E-PAPER HANDLERS
     if msg.topic == TOPIC_EP_REQ_LIST:
@@ -699,7 +740,8 @@ def on_message(client, userdata, msg):
 def render_ep_preview(b64_string):
     if not HAS_EPD:
         return
-        
+
+    EPD_LOCK.acquire()
     try:
         # Decode
         img_data = base64.b64decode(b64_string)
@@ -773,6 +815,8 @@ def render_ep_preview(b64_string):
         
     except Exception as e:
         print(f"[EP] Render failed: {e}")
+    finally:
+        EPD_LOCK.release()
 
 
 # =====================
@@ -1021,7 +1065,12 @@ def render_layers(buf, layers):
 # =====================
 # MQTT CLIENT
 # =====================
-client = mqtt.Client()
+try:
+    # paho-mqtt >= 2.0 requires an explicit callback API version;
+    # VERSION1 keeps the existing callback signatures valid
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION1)
+except AttributeError:
+    client = mqtt.Client()  # paho-mqtt 1.x
 client.username_pw_set(MQTT_USER, MQTT_PASS)
 client.on_connect = on_connect
 client.on_message = on_message
@@ -1038,8 +1087,12 @@ boot_animation()
 
 # Start MQTT only after boot animation so the MQTT background thread
 # does not interfere with neopixel DMA timing during the boot sequence.
-client.connect(MQTT_BROKER, MQTT_PORT, 60)
+# connect_async + loop_start retries in the background, so the LED loop
+# runs even if the broker is unreachable at startup.
+client.connect_async(MQTT_BROKER, MQTT_PORT, 60)
 client.loop_start()
+
+last_render_error = None
 
 try:
     while True:
@@ -1047,7 +1100,7 @@ try:
         
         # Check MQTT Timeout
         if not timeout_triggered and (now - last_mqtt_time > MQTT_TIMEOUT):
-            print(f"[TIMEOUT] No headers for {MQTT_TIMEOUT}s. Triggering HA Error.")
+            print(f"[TIMEOUT] No MQTT messages for {MQTT_TIMEOUT}s. Triggering HA Error.")
             timeout_triggered = True
             # Optional: Set LEDs to something? User didn't specify, maybe keep current or go red?
             # Let's just update screen for now.
@@ -1060,24 +1113,33 @@ try:
 
         frame = [(0, 0, 0)] * NUM_LEDS
 
-        if editor_active:
-            render_layers(frame, editor_layers)
-        else:
-            if target_mode == "error":
-                step_error(frame)
-            # elif target_mode == "alert": # Removed hardcoded alert
-            #    step_alert(frame)
-            elif target_mode == "idle":
-                # Check if we have an overwritten 'idle', otherwise use hardcoded
-                if "idle" in saved_animations:
-                    render_layers(frame, saved_animations["idle"])
-                else:
-                    step_idle(frame)
-            elif target_mode in saved_animations:
-                render_layers(frame, saved_animations[target_mode])
+        # Layer data comes from MQTT/JSON, so a malformed layer must not
+        # kill the process — fall back to the error blink instead
+        try:
+            if editor_active:
+                render_layers(frame, editor_layers)
             else:
-                 # Fallback / Black
-                 pass
+                if target_mode == "error":
+                    step_error(frame)
+                # elif target_mode == "alert": # Removed hardcoded alert
+                #    step_alert(frame)
+                elif target_mode == "idle":
+                    # Check if we have an overwritten 'idle', otherwise use hardcoded
+                    if "idle" in saved_animations:
+                        render_layers(frame, saved_animations["idle"])
+                    else:
+                        step_idle(frame)
+                else:
+                    layers = find_animation(target_mode)
+                    if layers is not None:
+                        render_layers(frame, layers)
+                    # else: Fallback / Black
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+            if err != last_render_error:
+                print(f"[RENDER] Failed ({err}), showing error blink")
+                last_render_error = err
+            step_error(frame)
 
         pixels[:] = frame
         pixels.show()
