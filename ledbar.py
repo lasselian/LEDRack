@@ -85,12 +85,23 @@ TOPIC_EP_LOAD = "ledstrip/epaper/load"
 TOPIC_EP_DELETE = "ledstrip/epaper/delete"
 TOPIC_EP_SHOW = "ledstrip/epaper/show"
 
+# AI E-Paper Takeover Topics
+TOPIC_EP_AI_SHOW = "ledstrip/epaper/ai/show"
+TOPIC_EP_AI_RELEASE = "ledstrip/epaper/ai/release"
+TOPIC_EP_AI_CLEAR = "ledstrip/epaper/ai/clear"
+TOPIC_EP_AI_STATUS = "ledstrip/epaper/ai/status"
+
 EDITOR_TIMEOUT = 1.0  # sek uten editor-data → fallback til mode
 
-# Timeout
+# Timeout & E-Paper Recovery / AI Takeover State
 MQTT_TIMEOUT = 70 * 60 # 70 minutes
+STATE_LOCK = threading.Lock()
 last_mqtt_time = time.monotonic()
 timeout_triggered = False
+ep_showing_error = False
+last_ep_normal_job = None  # ("storage", data) or ("image", b64_string)
+ai_override_active = False
+ai_override_expires_at = None  # monotonic timestamp or None (indefinite)
 
 TAU = math.tau
 
@@ -130,9 +141,12 @@ GLOBAL_STATE = [[0.0, 0.0, 0.0] for _ in range(NUM_LEDS)]
 # =====================
 
 HAS_EPD = False
-# Serializes access to the e-paper display: updates are dispatched from
-# multiple daemon threads and concurrent SPI access corrupts the panel.
-EPD_LOCK = threading.Lock()
+# Single latest-wins worker for the e-paper display: prevents concurrent SPI
+# corruption, avoids out-of-order overwrites (e.g. stale HA error overwriting
+# a newer update), and coalesces bursts while a ~15s refresh is in flight.
+EPD_COND = threading.Condition()
+_epd_pending_job = None
+_epd_worker_started = False
 try:
     # Sticker says V4, so we prioritize V4!
     from waveshare_epd import epd2in13b_V4
@@ -151,11 +165,87 @@ except Exception:
     except Exception as e:
          print(f"[EPD] Unavailable ({e}). Skipping display support.")
 
+
+def _epd_safe_sleep(epd):
+    if epd is None:
+        return
+    try:
+        epd.sleep()
+    except Exception as e:
+        print(f"[EPD] Sleep failed: {e}")
+
+
+def clear_ep_screen():
+    if not HAS_EPD:
+        return
+
+    epd = None
+    try:
+        epd = EPD_MODULE.EPD()
+        epd.init()
+        epd.Clear()
+        print("[EPD] Screen cleared")
+    except Exception as e:
+        print(f"[EPD] Clear failed: {e}")
+    finally:
+        _epd_safe_sleep(epd)
+
+
+def _epd_worker():
+    global _epd_pending_job
+    while True:
+        with EPD_COND:
+            while _epd_pending_job is None:
+                EPD_COND.wait()
+            kind, payload = _epd_pending_job
+            _epd_pending_job = None
+
+        if kind == "storage":
+            update_storage_display(payload)
+        elif kind == "alert":
+            show_alert_screen()
+        elif kind == "error":
+            show_error_screen()
+        elif kind == "image":
+            render_ep_preview(payload)
+        elif kind == "clear":
+            clear_ep_screen()
+
+
+def _ensure_epd_worker():
+    global _epd_worker_started
+    if not _epd_worker_started:
+        _epd_worker_started = True
+        t = threading.Thread(target=_epd_worker, daemon=True)
+        t.start()
+
+
+def schedule_epd(kind, payload=None, remember=True):
+    global ep_showing_error, last_ep_normal_job, _epd_pending_job
+    with STATE_LOCK:
+        if kind in ("storage", "image"):
+            if remember:
+                last_ep_normal_job = (kind, payload)
+            ep_showing_error = False
+        elif kind == "error":
+            ep_showing_error = True
+        elif kind in ("alert", "clear"):
+            ep_showing_error = False
+
+    if not HAS_EPD:
+        return
+
+    _ensure_epd_worker()
+    with EPD_COND:
+        _epd_pending_job = (kind, payload)
+        EPD_COND.notify()
+
+
 def update_storage_display(data):
     if not HAS_EPD:
         return
 
-    EPD_LOCK.acquire()
+    epd = None
     try:
         percent = float(data.get("percent", 0))
         containers = int(data.get("containers", 0))
@@ -174,35 +264,22 @@ def update_storage_display(data):
         draw_red = ImageDraw.Draw(img_red)
         
         # Fonts
-        try:
-            # Try loading a nice system font
-            font_header = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 14)
-            font_label = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 10)
-            font_val = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 10)
-        except OSError:
-            # Fallback
-            font_header = ImageFont.load_default()
-            font_label = font_header
-            font_val = font_header
+        font_header = get_font(14)
+        font_label = get_font(10)
 
         # --- 1. HEADER (Black Bar) ---
         draw_black.rectangle((0, 0, w, 20), fill=0) # Black bg
         draw_black.text((5, 2), "NAS SERVER", font=font_header, fill=255) # White text
         
-        # Uptime (Red Text, Transparent/Black background)
+        # Uptime (White bold text on black header)
         uptime_text = str(data.get("uptime", "?d"))
-        # Using Bold font (font_label is Bold 10, let's stick to that or use header font if space allows)
-        # font_header is 14px (might be tight on 20px bar). font_label is 10px bold.
-        # Let's use font_label (Bold 10) for safety and clarity.
+        try:
+            bbox = draw_black.textbbox((0, 0), uptime_text, font=font_label)
+            uptime_w = bbox[2] - bbox[0]
+        except AttributeError:
+            uptime_w = len(uptime_text) * 7
         
-        # Calculate width
-        uptime_w = len(uptime_text) * 8 + 5
-        
-        box_x = w - uptime_w - 5
-        # draw_black.rectangle... REMOVED (No white box)
-        
-        # Draw Bold White Text (Readable!)
-        # Back to draw_black with fill=255 (White)
+        box_x = max(5, w - uptime_w - 6)
         draw_black.text((box_x, 4), uptime_text, font=font_label, fill=255)
 
         # --- 2. STORAGE (Red Bar) ---
@@ -215,7 +292,7 @@ def update_storage_display(data):
         draw_black.rectangle((bar_x, bar_y, bar_x + bar_w, bar_y + bar_h), outline=0)
         
         # Fill (Red)
-        fill_w = int(bar_w * (percent / 100))
+        fill_w = int(bar_w * (max(0.0, min(100.0, percent)) / 100.0))
         if fill_w > 0:
             draw_red.rectangle((bar_x + 1, bar_y + 1, bar_x + fill_w, bar_y + bar_h - 1), fill=0) # 0 in red buffer = Red
             
@@ -231,9 +308,8 @@ def update_storage_display(data):
         
         # Draw a maximum of 18 dots to avoid overflow
         max_dots = 18
-        for i in range(min(containers, max_dots)):
+        for i in range(min(max(0, containers), max_dots)):
             x = start_x + (i * (dot_size + dot_gap))
-            # Draw box in Black, maybe fill with Red?
             draw_black.rectangle((x, start_y, x + dot_size, start_y + dot_size), outline=0)
             draw_red.rectangle((x + 2, start_y + 2, x + dot_size - 2, start_y + dot_size - 2), fill=0)
             
@@ -242,19 +318,18 @@ def update_storage_display(data):
 
         # Update
         epd.display(epd.getbuffer(img_black), epd.getbuffer(img_red))
-        epd.sleep()
         print(f"[EPD] System Storage Updated: {percent}%")
         
     except Exception as e:
         print(f"[EPD] Update failed: {e}")
     finally:
-        EPD_LOCK.release()
+        _epd_safe_sleep(epd)
 
 def show_alert_screen():
     if not HAS_EPD:
         return
 
-    EPD_LOCK.acquire()
+    epd = None
     try:
         epd = EPD_MODULE.EPD()
         epd.init()
@@ -273,44 +348,24 @@ def show_alert_screen():
         draw_red = ImageDraw.Draw(img_red)
         
         # Fonts (Large!)
-        # Use helper to find best available system font
-        # User requested 20% smaller than 70 -> ~56
         font_alert = get_font(56)
 
         text = "ALERT!"
         
         # Centering Logic using textbbox (newer Pillow) or getsize (older Pillow)
         try:
-            # Pillow >= 9.2.0
             bbox = draw_black.textbbox((0, 0), text, font=font_alert)
             text_w = bbox[2] - bbox[0]
             text_h = bbox[3] - bbox[1]
         except AttributeError:
             try:
-                # Pillow < 9.2.0 (getsize is deprecated but works on old vers)
                 text_w, text_h = font_alert.getsize(text)
             except AttributeError:
-                # Ancient logic
                 text_w = len(text) * 40 
                 text_h = 56
             
         x = (w - text_w) // 2
         y = (h - text_h) // 2
-        
-        # Drawing Logic: "Red text with White stroke on Black background"
-        
-        # 1. Black Buffer (Background is 0=Black)
-        # We need the TEXT shape to be White (255) so it stands out from the black bg.
-        # AND we want a stroke around it.
-        # Actually, user wants RED text. 
-        # On e-Paper:
-        # - Black Buffer controls Black/White pixels.
-        # - Red Buffer controls Red/White pixels.
-        # To get Red Text on Black BG with White Border:
-        # -> Black Buffer: Draw the text shape as WHITE (255) with a thick stroke also WHITE (255).
-        #    This creates a "hole" in the black background.
-        # -> Red Buffer: Draw the text shape as RED (0) without stroke (or thinner stroke).
-        #    This fills the "hole" with red.
         
         # Draw White Blob (Body + Stroke) on Black Buffer
         draw_black.text((x, y), text, font=font_alert, fill=255, stroke_width=3, stroke_fill=255)
@@ -320,19 +375,18 @@ def show_alert_screen():
         
         # Update
         epd.display(epd.getbuffer(img_black), epd.getbuffer(img_red))
-        epd.sleep()
         print(f"[EPD] SHOWING ALERT SCREEN!")
         
     except Exception as e:
         print(f"[EPD] Alert failed: {e}")
     finally:
-        EPD_LOCK.release()
+        _epd_safe_sleep(epd)
 
 def show_error_screen():
     if not HAS_EPD:
         return
 
-    EPD_LOCK.acquire()
+    epd = None
     try:
         epd = EPD_MODULE.EPD()
         epd.init()
@@ -350,18 +404,15 @@ def show_error_screen():
         
         lines = ["HA", "error"]
         
-        # Calculate total height to center the block
-        # Approximation for line height
         line_h = 45 
         total_h = len(lines) * line_h
         start_y = (h - total_h) // 2
         
         for i, line in enumerate(lines):
-            # Center each line horizontally
             try:
                 bbox = draw_black.textbbox((0, 0), line, font=font_err)
                 lw = bbox[2] - bbox[0]
-            except:
+            except Exception:
                 lw = len(line) * 25
             
             lx = (w - lw) // 2
@@ -373,13 +424,12 @@ def show_error_screen():
             draw_red.text((lx, ly), line, font=font_err, fill=0)
             
         epd.display(epd.getbuffer(img_black), epd.getbuffer(img_red))
-        epd.sleep()
         print(f"[EPD] SHOWING HA ERROR SCREEN!")
         
     except Exception as e:
         print(f"[EPD] Error screen failed: {e}")
     finally:
-        EPD_LOCK.release()
+        _epd_safe_sleep(epd)
 
 
 # =====================
@@ -452,10 +502,17 @@ def find_animation(name):
             return layers
     return None
 
+def atomic_json_dump(path, data):
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w") as f:
+        json.dump(data, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, path)
+
 def save_animations():
     try:
-        with open(ANIM_FILE, "w") as f:
-            json.dump(saved_animations, f)
+        atomic_json_dump(ANIM_FILE, saved_animations)
         print("[DATA] Saved animations")
     except Exception as e:
         print("[DATA] Save failed:", e)
@@ -469,6 +526,47 @@ def publish_presets():
             print("[MQTT] Published presets:", presets)
     except Exception as e:
         print("[MQTT] Preset publish failed:", e)
+
+
+def publish_ai_status():
+    try:
+        if not client:
+            return
+        now = time.monotonic()
+        with STATE_LOCK:
+            remaining = None
+            if ai_override_active and ai_override_expires_at is not None:
+                remaining = max(0.0, round(ai_override_expires_at - now, 1))
+            status = {
+                "has_epd": HAS_EPD,
+                "width": 250,
+                "height": 122,
+                "colors": ["black", "white", "red"],
+                "ai_active": ai_override_active,
+                "ttl_remaining": remaining,
+                "ep_showing_error": ep_showing_error,
+                "last_normal_kind": last_ep_normal_job[0] if last_ep_normal_job else None,
+            }
+        client.publish(TOPIC_EP_AI_STATUS, json.dumps(status), retain=True)
+    except Exception as e:
+        print("[MQTT] AI status publish failed:", e)
+
+
+def release_ai_override(reason="released"):
+    global ai_override_active, ai_override_expires_at
+    restore_job = None
+    with STATE_LOCK:
+        was_active = ai_override_active
+        ai_override_active = False
+        ai_override_expires_at = None
+        restore_job = last_ep_normal_job
+
+    print(f"[EP AI] Takeover {reason} (was_active={was_active})")
+    if restore_job is not None:
+        schedule_epd(restore_job[0], restore_job[1], remember=False)
+    else:
+        schedule_epd("clear", remember=False)
+    publish_ai_status()
 
 def boot_animation():
     print("[BOOT] Playing boot animation...")
@@ -504,8 +602,7 @@ def load_ep_scenes():
 
 def save_ep_scenes():
     try:
-        with open(SCENES_FILE, "w") as f:
-            json.dump(ep_scenes, f)
+        atomic_json_dump(SCENES_FILE, ep_scenes)
     except Exception as e:
         print("[EP STORAGE] Save error:", e)
 
@@ -528,18 +625,55 @@ def on_connect(client, userdata, flags, rc):
     client.subscribe(TOPIC_EP_REQ_LOAD)
     client.subscribe(TOPIC_EP_DELETE)
     client.subscribe(TOPIC_EP_SHOW)
+    # AI E-Paper Takeover
+    client.subscribe(TOPIC_EP_AI_SHOW)
+    client.subscribe(TOPIC_EP_AI_RELEASE)
+    client.subscribe(TOPIC_EP_AI_CLEAR)
     publish_presets()
+    publish_ai_status()
+
+_last_editor_order = None
 
 def on_message(client, userdata, msg):
     global target_mode
-    global editor_layers, editor_last_update, editor_active
-    global last_mqtt_time, timeout_triggered
-
-    # Reset timeout on ANY message
-    last_mqtt_time = time.monotonic()
-    timeout_triggered = False
+    global editor_layers, editor_last_update, editor_active, _last_editor_order
+    global last_mqtt_time, timeout_triggered, ep_showing_error
+    global ai_override_active, ai_override_expires_at, last_ep_normal_job
 
     payload = msg.payload.decode(errors="ignore")
+    mode_lower = payload.strip().lower() if msg.topic == TOPIC_MODE else ""
+    updates_epd_directly = (
+        msg.topic in (
+            TOPIC_DISPLAY,
+            TOPIC_EP_PREVIEW,
+            TOPIC_EP_SHOW,
+            TOPIC_EP_AI_SHOW,
+            TOPIC_EP_AI_RELEASE,
+            TOPIC_EP_AI_CLEAR,
+        )
+        or (msg.topic == TOPIC_MODE and mode_lower in ("alert", "ha_error"))
+    )
+
+    # Reset timeout on ANY message, and recover the e-paper screen if we were
+    # showing HA error and this message won't already replace the screen itself.
+    restore_job = None
+    should_clear = False
+    with STATE_LOCK:
+        last_mqtt_time = time.monotonic()
+        timeout_triggered = False
+        if ep_showing_error and not updates_epd_directly and not ai_override_active:
+            ep_showing_error = False
+            if last_ep_normal_job is not None:
+                restore_job = last_ep_normal_job
+            else:
+                should_clear = True
+
+    if restore_job is not None:
+        print(f"[EPD] Recovering from HA error, restoring last screen ({restore_job[0]})")
+        schedule_epd(restore_job[0], restore_job[1], remember=False)
+    elif should_clear:
+        print("[EPD] Recovering from HA error, clearing screen")
+        schedule_epd("clear", remember=False)
 
     if msg.topic == TOPIC_DELETE:
         try:
@@ -573,7 +707,10 @@ def on_message(client, userdata, msg):
             data = json.loads(payload)
             if data.get("mode") == "editor":
                 editor_layers = data.get("layers", [])
-                print("[EDITOR ORDER]", [l["type"] for l in editor_layers])
+                order = [l.get("type", "?") for l in editor_layers if isinstance(l, dict)]
+                if order != _last_editor_order:
+                    print("[EDITOR ORDER]", order)
+                    _last_editor_order = order
                 editor_last_update = time.monotonic()
                 editor_active = True
         except Exception as e:
@@ -596,12 +733,14 @@ def on_message(client, userdata, msg):
     if msg.topic == TOPIC_DISPLAY:
         print(f"[DEBUG] Received storage payload: {msg.payload}")
         try:
-            data = json.loads(msg.payload.decode())
-            # Run in background thread like the other EPD updates: a panel
-            # refresh takes ~15s and would block all other MQTT messages
-            t = threading.Thread(target=update_storage_display, args=(data,))
-            t.daemon = True
-            t.start()
+            data = json.loads(payload)
+            with STATE_LOCK:
+                if ai_override_active:
+                    # Cache freshest NAS data so it restores cleanly when AI releases
+                    last_ep_normal_job = ("storage", data)
+                    print("[EPD] AI takeover active; cached storage update for later")
+                    return
+            schedule_epd("storage", data)
         except Exception as e:
             print(f"Error parsing display data: {e}")
         return
@@ -615,19 +754,13 @@ def on_message(client, userdata, msg):
         if mode == "alert":
             print("[MODE] ALERT TRIGGERED!")
             target_mode = "alert" # Update LEDs immediately
-            
-            # Run e-Paper update in background thread to avoid blocking LEDs
-            t = threading.Thread(target=show_alert_screen)
-            t.daemon = True # Ensure thread doesn't block shutdown
-            t.start()
+            schedule_epd("alert")
             return
             
         if mode == "ha_error":
             print("[MODE] MANUAL HA ERROR TRIGGERED!")
-            target_mode = "alert" # Use alert LED preset too?
-            t = threading.Thread(target=show_error_screen)
-            t.daemon = True
-            t.start()
+            target_mode = "alert"
+            schedule_epd("error")
             return
 
         target_mode = mode if mode in ("error", "idle") else raw_mode
@@ -676,6 +809,7 @@ def on_message(client, userdata, msg):
                 client.publish(TOPIC_EP_LIST, json.dumps(resp))
         except Exception as e:
             print("[EP] Delete error:", e)
+        return
             
     if msg.topic == TOPIC_EP_REQ_LOAD:
         try:
@@ -694,6 +828,7 @@ def on_message(client, userdata, msg):
                 client.publish(TOPIC_EP_LOAD, json.dumps(resp))
         except Exception as e:
              print("[EP] Load error:", e)
+        return
              
     if msg.topic == TOPIC_EP_PREVIEW:
         print("[EP] Preview Received")
@@ -701,12 +836,10 @@ def on_message(client, userdata, msg):
             data = json.loads(payload)
             b64 = data.get("image")
             if b64:
-                # Threading ensures we don't block
-                t = threading.Thread(target=render_ep_preview, args=(b64,))
-                t.daemon = True
-                t.start()
+                schedule_epd("image", b64)
         except Exception as e:
             print("[EP] Preview error:", e)
+        return
 
     if msg.topic == TOPIC_EP_SHOW:
         try:
@@ -718,16 +851,13 @@ def on_message(client, userdata, msg):
                      name = data["name"]
                  elif isinstance(data, str):
                      name = data # Handle JSON string "name"
-             except:
+             except Exception:
                  pass # Keep raw string
                  
              if name in ep_scenes:
                  entry = ep_scenes[name]
                  if isinstance(entry, dict) and "image" in entry and entry["image"]:
-                     # Render it
-                     t = threading.Thread(target=render_ep_preview, args=(entry["image"],))
-                     t.daemon = True
-                     t.start()
+                     schedule_epd("image", entry["image"])
                      print(f"[EP] Showing saved scene: {name}")
                  else:
                      print(f"[EP] Scene '{name}' has no image data (save it again to generate)")
@@ -735,13 +865,61 @@ def on_message(client, userdata, msg):
                  print(f"[EP] Scene '{name}' not found")
         except Exception as e:
             print("[EP] Show error:", e)
+        return
+
+    # AI E-PAPER TAKEOVER HANDLERS
+    if msg.topic == TOPIC_EP_AI_SHOW:
+        try:
+            data = json.loads(payload)
+            b64 = data.get("image")
+            if not b64:
+                print("[EP AI] Missing 'image' field")
+                return
+            hold = bool(data.get("hold", True))
+            ttl = data.get("ttl")
+            with STATE_LOCK:
+                ai_override_active = hold
+                if hold and ttl is not None and float(ttl) > 0:
+                    ai_override_expires_at = time.monotonic() + float(ttl)
+                else:
+                    ai_override_expires_at = None
+                ep_showing_error = False
+            schedule_epd("image", b64, remember=not hold)
+            publish_ai_status()
+            print(f"[EP AI] Showing AI image (hold={hold}, ttl={ttl})")
+        except Exception as e:
+            print("[EP AI] Show error:", e)
+        return
+
+    if msg.topic == TOPIC_EP_AI_RELEASE:
+        release_ai_override("released via MQTT")
+        return
+
+    if msg.topic == TOPIC_EP_AI_CLEAR:
+        try:
+            data = json.loads(payload) if payload.strip() else {}
+            hold = bool(data.get("hold", False))
+            ttl = data.get("ttl")
+            with STATE_LOCK:
+                ai_override_active = hold
+                if hold and ttl is not None and float(ttl) > 0:
+                    ai_override_expires_at = time.monotonic() + float(ttl)
+                else:
+                    ai_override_expires_at = None
+                ep_showing_error = False
+            schedule_epd("clear", remember=False)
+            publish_ai_status()
+            print(f"[EP AI] Cleared screen (hold={hold}, ttl={ttl})")
+        except Exception as e:
+            print("[EP AI] Clear error:", e)
+        return
 
 
 def render_ep_preview(b64_string):
     if not HAS_EPD:
         return
 
-    EPD_LOCK.acquire()
+    epd = None
     try:
         # Decode
         img_data = base64.b64decode(b64_string)
@@ -755,68 +933,32 @@ def render_ep_preview(b64_string):
         # Source might be different size, resize
         src_img = src_img.resize((w, h))
         
-        # Prepare buffers (1 = White, 0 = Color)
-        img_black = Image.new('1', (w, h), 255)
-        img_red = Image.new('1', (w, h), 255)
-        
-        pixels = src_img.load()
-        
-        # First pass: Extract red pixels into separate buffer
-        red_mask = [[False] * w for _ in range(h)]
-        for y in range(h):
-            for x in range(w):
-                r, g, b = pixels[x, y]
-                # Detect red-ish pixels
-                if r > 150 and g < 100 and b < 100:
-                    red_mask[y][x] = True
-                    img_red.putpixel((x, y), 0)
-        
-        # Second pass: Floyd-Steinberg dithering for grayscale (non-red pixels)
-        # Convert to grayscale as float array
-        gray = [[0.0] * w for _ in range(h)]
-        for y in range(h):
-            for x in range(w):
-                if not red_mask[y][x]:
-                    r, g, b = pixels[x, y]
-                    # Luminance formula
-                    gray[y][x] = 0.299 * r + 0.587 * g + 0.114 * b
-                else:
-                    gray[y][x] = 255  # Red pixels are white in black channel
-        
-        # Floyd-Steinberg dithering
-        for y in range(h):
-            for x in range(w):
-                if red_mask[y][x]:
-                    continue  # Skip red pixels
-                    
-                old_pixel = gray[y][x]
-                new_pixel = 255 if old_pixel > 127 else 0
-                
-                # Set pixel
-                if new_pixel == 0:
-                    img_black.putpixel((x, y), 0)  # Black
-                
-                # Calculate error
-                error = old_pixel - new_pixel
-                
-                # Distribute error to neighbors (Floyd-Steinberg coefficients)
-                if x + 1 < w:
-                    gray[y][x + 1] += error * 7 / 16
-                if y + 1 < h:
-                    if x > 0:
-                        gray[y + 1][x - 1] += error * 3 / 16
-                    gray[y + 1][x] += error * 5 / 16
-                    if x + 1 < w:
-                        gray[y + 1][x + 1] += error * 1 / 16
+        # Split red channel and grayscale luminance in one flat pass, then
+        # let Pillow's C implementation run Floyd-Steinberg dithering.
+        rgb_pixels = list(src_img.getdata())
+        red_bytes = bytearray(len(rgb_pixels))
+        gray_bytes = bytearray(len(rgb_pixels))
+        for idx, (r, g, b) in enumerate(rgb_pixels):
+            if r > 150 and g < 100 and b < 100:
+                red_bytes[idx] = 0    # 0 = Red in e-paper red buffer
+                gray_bytes[idx] = 255 # White in black buffer
+            else:
+                red_bytes[idx] = 255
+                gray_bytes[idx] = int(0.299 * r + 0.587 * g + 0.114 * b)
+
+        dither_none = getattr(getattr(Image, "Dither", Image), "NONE", 0)
+        dither_fs = getattr(getattr(Image, "Dither", Image), "FLOYDSTEINBERG", 3)
+
+        img_red = Image.frombytes("L", (w, h), bytes(red_bytes)).convert("1", dither=dither_none)
+        img_black = Image.frombytes("L", (w, h), bytes(gray_bytes)).convert("1", dither=dither_fs)
                     
         epd.display(epd.getbuffer(img_black), epd.getbuffer(img_red))
-        epd.sleep()
         print("[EP] Preview Updated (with dithering)")
         
     except Exception as e:
         print(f"[EP] Render failed: {e}")
     finally:
-        EPD_LOCK.release()
+        _epd_safe_sleep(epd)
 
 
 # =====================
@@ -970,34 +1112,36 @@ def render_layers(buf, layers):
                  strobe_on = False # 0 frequency = off? or always on? let's say off
         
         # Wave specific
+        safe_width = max(0.001, width)
         wave_pos = 0.0
         wave_type = raw_params.get("waveType", "bounce")
         if typ == "wave":
              if wave_type == "left":
-                range_val = 1 + 4 * width
-                offset = 2 * width
+                range_val = 1 + 4 * safe_width
+                offset = 2 * safe_width
                 wave_pos = ((1 - ((t * speed + phase * TAU) % 1)) * range_val) - offset
              elif wave_type == "right":
-                range_val = 1 + 4 * width
-                offset = 2 * width
+                range_val = 1 + 4 * safe_width
+                offset = 2 * safe_width
                 wave_pos = (((t * speed + phase * TAU) % 1) * range_val) - offset
              else:
                 p = (t * speed + phase * TAU) % 2
                 wave_pos = p if p < 1 else 2 - p
         
         # Pre-calc denom for exp
-        two_w_sq = 2 * width * width if width > 0.001 else 0.001
+        two_w_sq = 2 * safe_width * safe_width
         
         # Sparkles specific
         s_density = mods["density"]
         s_intensity = mods["intensity"]
+        ph = phase * TAU
         
         # Center specific
         c_radius = mods["radius"]
         c_pulse = 0.0
         c_r0 = 0.0
         if typ == "center":
-            c_pulse = smoothstep(0.5 + 0.5 * math.sin(t * speed + phase * TAU))
+            c_pulse = smoothstep(0.5 + 0.5 * math.sin(t * speed + ph))
             c_r0 = 0.02 + c_pulse * c_radius
             two_w_sq = 2 * c_r0 * c_r0 # override for center
             if two_w_sq < 0.0001: two_w_sq = 0.0001
@@ -1025,14 +1169,14 @@ def render_layers(buf, layers):
                  
              elif typ == "sparkles":
                  # Hash function (must stay per pixel)
-                 seed = math.sin((x * 37.7 + math.floor((t + phase) * speed)) * 12.9898) * 43758.5453
+                 seed = math.sin((x * 37.7 + math.floor((t + ph) * speed)) * 12.9898) * 43758.5453
                  rnd = seed - math.floor(seed)
                  if rnd > 1 - s_density:
-                     life = ((t + phase) * speed + rnd * 10) % 1
+                     life = ((t + ph) * speed + rnd * 10) % 1
                      e = math.sin(life * math.pi) * s_intensity
              
-             # Apply brightness & gamma
-             e = (max(0.0, min(1.0, e)) * brightness) ** gamma
+             # Apply brightness & gamma (keep e > 1 for sparkles intensity, clamp negative)
+             e = (max(0.0, e) * brightness) ** gamma
              
              # Blend logic using 'state' buffer
              sr, sg, sb = state[i]
@@ -1098,15 +1242,27 @@ try:
     while True:
         now = time.monotonic()
         
-        # Check MQTT Timeout
-        if not timeout_triggered and (now - last_mqtt_time > MQTT_TIMEOUT):
+        # Check AI E-Paper Takeover TTL expiry
+        ai_expired = False
+        with STATE_LOCK:
+            if (
+                ai_override_active
+                and ai_override_expires_at is not None
+                and now >= ai_override_expires_at
+            ):
+                ai_expired = True
+        if ai_expired:
+            release_ai_override("TTL expired")
+
+        # Check MQTT Timeout (synchronized with on_message)
+        trigger_timeout = False
+        with STATE_LOCK:
+            if not timeout_triggered and (now - last_mqtt_time > MQTT_TIMEOUT):
+                timeout_triggered = True
+                trigger_timeout = True
+        if trigger_timeout:
             print(f"[TIMEOUT] No MQTT messages for {MQTT_TIMEOUT}s. Triggering HA Error.")
-            timeout_triggered = True
-            # Optional: Set LEDs to something? User didn't specify, maybe keep current or go red?
-            # Let's just update screen for now.
-            t = threading.Thread(target=show_error_screen)
-            t.daemon = True
-            t.start()
+            schedule_epd("error")
             
         if editor_active and now - editor_last_update > EDITOR_TIMEOUT:
             editor_active = False
@@ -1121,8 +1277,6 @@ try:
             else:
                 if target_mode == "error":
                     step_error(frame)
-                # elif target_mode == "alert": # Removed hardcoded alert
-                #    step_alert(frame)
                 elif target_mode == "idle":
                     # Check if we have an overwritten 'idle', otherwise use hardcoded
                     if "idle" in saved_animations:
@@ -1133,6 +1287,9 @@ try:
                     layers = find_animation(target_mode)
                     if layers is not None:
                         render_layers(frame, layers)
+                    elif target_mode == "alert":
+                        # Fallback visual alert if no custom "alert" preset is saved
+                        step_error(frame)
                     # else: Fallback / Black
         except Exception as e:
             err = f"{type(e).__name__}: {e}"

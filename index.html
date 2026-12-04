@@ -453,7 +453,11 @@
     const MQTT_TOPIC = "ledstrip/editor";
     const MQTT_MODE = "ledstrip/mode";
     const MQTT_PRESETS = "ledstrip/presets";
-    const MQTT_ERROR = "ledstrip/error";
+    const MQTT_EP_PREVIEW = "ledstrip/epaper/preview";
+    const MQTT_EP_SAVE = "ledstrip/epaper/save";
+    const MQTT_EP_LIST = "ledstrip/epaper/list";
+    const MQTT_EP_REQ = "ledstrip/epaper/req_list";
+    const MQTT_EP_LOAD = "ledstrip/epaper/load";
 
     let liveEnabled = false;
     let currentMode = "idle";
@@ -478,7 +482,7 @@
         dot.title = "Connected to " + MQTT_URL;
       } else {
         dot.style.background = "#ef4444"; // red
-        dot.title = "Disconnected (Check secrets.txt or Web Server)";
+        dot.title = "Disconnected (Check secrets.js or Web Server)";
       }
     }
 
@@ -679,7 +683,7 @@
           if (confirm(`Are you sure you want to delete '${name}'?`)) {
             console.log("Requesting delete for:", name);
             const payload = JSON.stringify({ name: name });
-            mqttClient.publish("ledstrip/delete_preset", payload);
+            mqttClient?.publish("ledstrip/delete", payload);
           }
         };
 
@@ -746,19 +750,22 @@
     const redoStack = [];
 
     function captureState() {
-      return JSON.stringify(layers);
+      return JSON.stringify(layers.map(({ mini, ...rest }) => rest));
     }
 
     function pushHistory() {
-      undoStack.push(captureState());
+      const snap = captureState();
+      if (undoStack.length && undoStack[undoStack.length - 1] === snap) return;
+      undoStack.push(snap);
       if (undoStack.length > 50) undoStack.shift();
       redoStack.length = 0;
       syncHistoryButtons();
     }
 
     function applyState(json) {
+      const prevId = selected ? selected.id : null;
       layers = JSON.parse(json).map(l => Object.assign(new Layer(l.type), l));
-      selected = null;
+      selected = layers.find(l => l.id === prevId) || null;
       rebuild();
       buildInspector();
       syncHistoryButtons();
@@ -789,6 +796,9 @@
     document.getElementById("redoBtn").onclick = redo;
 
     document.addEventListener('keydown', e => {
+      if (APP_MODE !== "LED") return;
+      const tag = e.target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
       const mod = e.ctrlKey || e.metaKey;
       if (!mod) return;
       if (e.key === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
@@ -869,11 +879,11 @@
         const solo = document.createElement("span");
         solo.textContent = "S";
         if (l.solo) solo.classList.add("active");
-        solo.onclick = e => { e.stopPropagation(); l.solo = !l.solo; rebuild(); };
+        solo.onclick = e => { e.stopPropagation(); pushHistory(); l.solo = !l.solo; rebuild(); };
 
         const mute = document.createElement("span");
         mute.textContent = l.muted ? "🔇" : "M";
-        mute.onclick = e => { e.stopPropagation(); l.muted = !l.muted; rebuild(); };
+        mute.onclick = e => { e.stopPropagation(); pushHistory(); l.muted = !l.muted; rebuild(); };
 
         const rm = document.createElement("span");
         rm.textContent = "✕";
@@ -935,6 +945,7 @@
       }
 
       modBtn.onclick = () => {
+        pushHistory();
         if (existingMod) {
           // Toggle off? Or scroll to it? Let's just remove for now to toggle
           selected.modulators = selected.modulators.filter(m => m !== existingMod);
@@ -992,7 +1003,7 @@
           b.style.flex = "1";
           b.style.padding = "2px";
           if (existingMod.type === t) { b.style.background = "var(--accent)"; b.style.borderColor = "var(--accent)"; }
-          b.onclick = () => { existingMod.type = t; buildInspector(); };
+          b.onclick = () => { pushHistory(); existingMod.type = t; buildInspector(); };
           typeRow.appendChild(b);
         });
         modPanel.appendChild(typeRow);
@@ -1003,9 +1014,11 @@
         const rateL = document.createElement("span"); rateL.textContent = "Hz"; rateL.style.fontSize = "10px"; rateL.style.color = "#888";
         const rateIn = document.createElement("input");
         rateIn.type = "number"; rateIn.step = "0.1"; rateIn.value = existingMod.rate; rateIn.style.width = "60px";
+        rateIn.addEventListener('focus', pushHistory);
         rateIn.oninput = () => existingMod.rate = +rateIn.value;
         const rateR = document.createElement("input");
         rateR.type = "range"; rateR.min = "0.1"; rateR.max = "5.0"; rateR.step = "0.1"; rateR.value = existingMod.rate;
+        rateR.addEventListener('mousedown', pushHistory);
         rateR.oninput = () => { existingMod.rate = +rateR.value; rateIn.value = rateR.value; };
         rateRow.append(rateL, rateR, rateIn);
         modPanel.appendChild(rateRow);
@@ -1016,10 +1029,12 @@
         const ampL = document.createElement("span"); ampL.textContent = "±"; ampL.style.fontSize = "10px"; ampL.style.color = "#888";
         const ampIn = document.createElement("input");
         ampIn.type = "number"; ampIn.step = step; ampIn.value = existingMod.amp; ampIn.style.width = "60px";
+        ampIn.addEventListener('focus', pushHistory);
         ampIn.oninput = () => existingMod.amp = +ampIn.value;
         // Amp range depends on param range, roughly
         const ampR = document.createElement("input");
         ampR.type = "range"; ampR.min = "0"; ampR.max = (max - min); ampR.step = step; ampR.value = existingMod.amp;
+        ampR.addEventListener('mousedown', pushHistory);
         ampR.oninput = () => { existingMod.amp = +ampR.value; ampIn.value = ampR.value; };
         ampRow.append(ampL, ampR, ampIn);
         modPanel.appendChild(ampRow);
@@ -1129,6 +1144,7 @@
         try {
           const text = await navigator.clipboard.readText();
           if (text && text.startsWith("#")) {
+            pushHistory();
             selected.color = text;
             rebuild(); buildInspector();
           } else {
@@ -1138,6 +1154,7 @@
           // Fallback for file:// or permission denied
           const val = prompt("Paste Hex Color (e.g. #ff0000):", selected.color);
           if (val && val.startsWith("#")) {
+            pushHistory();
             selected.color = val;
             rebuild(); buildInspector();
           }
@@ -1213,7 +1230,8 @@
         const l = selected;
         if (!l) return;
         pushHistory();
-        const copy = JSON.parse(JSON.stringify(l));
+        const { mini, ...clean } = l;
+        const copy = Object.assign(new Layer(l.type), JSON.parse(JSON.stringify(clean)));
         copy.id = crypto.randomUUID();
         const idx = layers.indexOf(l);
         layers.splice(idx + 1, 0, copy);
@@ -1262,7 +1280,7 @@
       if (knownPresets.includes(name) && !confirm(`"${name}" already exists — overwrite it?`)) {
         return;
       }
-      if (!mqttClient.connected) {
+      if (!mqttClient?.connected) {
         alert("Not connected to MQTT!");
         return;
       }
@@ -1335,18 +1353,21 @@
 
     function evalLayer(rawLayer, x, t) {
       const l = applyModulators(rawLayer, t);
+      const brightness = Math.max(0, l.brightness);
+      const safeWidth = Math.max(0.001, l.width);
 
       const ph = l.phase * TAU;
-      if (l.type === "background") return 0.25 * l.brightness;
+      if (l.type === "background") return 0.25 * brightness;
 
       if (l.type === "strobe") {
         // Speed = Hz, Width = Duty Cycle (0-1)
         const freq = l.speed > 0 ? l.speed * 4 : 0;
+        if (freq <= 0) return 0;
         const duty = Math.max(0.01, Math.min(0.99, l.width * 2));
 
-        const period = freq > 0 ? 1 / freq : 9999;
-        const phaseT = (t + l.phase) % period;
-        return (phaseT < period * duty) ? l.brightness : 0;
+        const period = 1 / freq;
+        const phaseT = ((t + l.phase) % period + period) % period;
+        return (phaseT < period * duty) ? brightness : 0;
       }
 
       if (l.type === "noise") {
@@ -1358,59 +1379,55 @@
 
         const scroll = t * spd + ph;
         const n = noise(x * scale + scroll);
-        return n * l.brightness;
+        return Math.max(0, n) * brightness;
       }
 
       if (l.type === "wave") {
         let pos = 0;
         if (l.waveType === "left") {
           // Left: 1 -> 0
-          // range: -2*width to 1 + 2*width
-          const range = 1 + 4 * l.width;
-          const offset = 2 * l.width;
-          pos = ((1 - ((t * l.speed + ph) % 1)) * range) - offset;
+          const range = 1 + 4 * safeWidth;
+          const offset = 2 * safeWidth;
+          pos = ((1 - ((((t * l.speed + ph) % 1) + 1) % 1)) * range) - offset;
         } else if (l.waveType === "right") {
           // Right: 0 -> 1
-          const range = 1 + 4 * l.width;
-          const offset = 2 * l.width;
-          pos = (((t * l.speed + ph) % 1) * range) - offset;
+          const range = 1 + 4 * safeWidth;
+          const offset = 2 * safeWidth;
+          pos = (((((t * l.speed + ph) % 1) + 1) % 1) * range) - offset;
         } else {
           // Bounce
-          const p = (t * l.speed + ph) % 2;
+          const p = (((t * l.speed + ph) % 2) + 2) % 2;
           pos = p < 1 ? p : 2 - p;
         }
-        return Math.exp(-((x - pos) ** 2) / (2 * l.width * l.width)) * l.brightness;
+        return Math.exp(-((x - pos) ** 2) / (2 * safeWidth * safeWidth)) * brightness;
       }
       if (l.type === "center") {
-        const r = 0.02 + smooth(.5 + .5 * Math.sin(t * l.speed + ph)) * l.radius;
-        return Math.exp(-((x - .5) ** 2) / (2 * r * r)) * l.brightness;
+        const r = Math.max(0.007, 0.02 + smooth(.5 + .5 * Math.sin(t * l.speed + ph)) * l.radius);
+        return Math.exp(-((x - .5) ** 2) / (2 * r * r)) * brightness;
       }
       if (l.type === "sparkles") {
         const seed = Math.sin((x * 37.7 + Math.floor((t + ph) * l.speed)) * 12.9898) * 43758.5453;
         const rnd = seed - Math.floor(seed);
         if (rnd > 1 - l.density) {
-          const life = ((t + ph) * l.speed + rnd * 10) % 1;
-          return Math.sin(life * Math.PI) * l.intensity * l.brightness;
+          const life = ((((t + ph) * l.speed + rnd * 10) % 1) + 1) % 1;
+          return Math.max(0, Math.sin(life * Math.PI) * l.intensity) * brightness;
         }
       }
       return 0;
     }
+
+    const clampByte = v => Math.max(0, Math.min(255, v | 0));
 
     function render() {
       const t = performance.now() / 1000;
       const soloActive = layers.some(l => l.solo);
 
       layers.forEach(l => {
-        // Evaluate JUST for the mini preview?
-        // Note: applyModulators is called inside evalLayer per pixel? NO, called ONCE per layer per frame will be faster
-        // But evalLayer is called 24 times for mini preview.
-        // It's cheap enough to call applyModulators inside evalLayer for now.
-
         for (let i = 0; i < MINI; i++) {
           const x = i / (MINI - 1);
           const e = (l.muted || (soloActive && !l.solo)) ? 0 : evalLayer(l, x, t);
           const [r, g, b] = hex(l.color);
-          l.mini[i].style.background = `rgb(${(r * e) | 0},${(g * e) | 0},${(b * e) | 0})`;
+          l.mini[i].style.background = `rgb(${clampByte(r * e)},${clampByte(g * e)},${clampByte(b * e)})`;
         }
       });
 
@@ -1421,27 +1438,12 @@
         layers.forEach(rawLayer => {
           if (rawLayer.muted || (soloActive && !rawLayer.solo)) return;
 
-          // Optimization: compute modulated layer once per frame, not per pixel
-          // But evalLayer calls applyModulators. Let's optimize slightly by computing l here?
-          // Actually, evalLayer is stateless except for time. 
-          // Wait, 'applyModulators' uses time 't'. So it returns the same values for all 'x'. 
-          // So we SHOULD compute it once.
-
           const l = applyModulators(rawLayer, t);
-
-          // Helper to pass 'l' to evalLayer without re-computing?
-          // I will duplicate logic inside evalLayer manually here to avoid refactoring evalLayer signature too much
-          // Actually, let's just make evalLayer take 'l' (the computed one) and we pass 'x'?
-          // Problem: evalLayer computes 'pos' based on 'l.speed', 'l.width'.
-
-          // Let's rely on the fact that evalLayer internally calls applyModulators(rawLayer, t)
-          // It's 25 pixels * 3 layers = 75 calls. It's fine for JS.
-
-          const e = evalLayer(rawLayer, x, t);
+          const e = Math.max(0, evalLayer(rawLayer, x, t));
           const [r, g, b] = hex(l.color);
 
           if (l.blend === "over") {
-            const a = Math.min(1, e);
+            const a = Math.max(0, Math.min(1, e));
             rgb[0] = r * a + rgb[0] * (1 - a);
             rgb[1] = g * a + rgb[1] * (1 - a);
             rgb[2] = b * a + rgb[2] * (1 - a);
@@ -1463,7 +1465,7 @@
           i * (canvas.width / LEDS) + (canvas.width / LEDS) / 2,
           canvas.height / 2, 10, 0, TAU
         );
-        ctx.fillStyle = `rgb(${rgb[0] | 0},${rgb[1] | 0},${rgb[2] | 0})`;
+        ctx.fillStyle = `rgb(${clampByte(rgb[0])},${clampByte(rgb[1])},${clampByte(rgb[2])})`;
         ctx.fill();
       }
       requestAnimationFrame(render);
@@ -1473,12 +1475,7 @@
     let epCanvas = null;
     let epBgColor = "#ffffff"; // Default white
     let epCurrentColor = "#000000"; // Default black (shared by all tools)
-    // Topics
-    const MQTT_EP_PREVIEW = "ledstrip/epaper/preview";
-    const MQTT_EP_SAVE = "ledstrip/epaper/save";
-    const MQTT_EP_LIST = "ledstrip/epaper/list"; // Receive list
-    const MQTT_EP_REQ = "ledstrip/epaper/req_list";
-    const MQTT_EP_LOAD = "ledstrip/epaper/load";
+    let currentDrawGroup = null;
 
     function initEpaperCanvasIfNeeded() {
       if (epCanvas) return;
@@ -1495,7 +1492,10 @@
 
       // Sync Layers on Change
       epCanvas.on('object:added', rebuildEpLayers);
-      epCanvas.on('object:removed', rebuildEpLayers);
+      epCanvas.on('object:removed', (e) => {
+        if (e.target === currentDrawGroup) currentDrawGroup = null;
+        rebuildEpLayers();
+      });
       epCanvas.on('object:modified', () => {
         rebuildEpLayers();
         const active = epCanvas.getActiveObject();
@@ -1555,9 +1555,6 @@
       colorBtns.black.onclick = () => setEpColor("#000000");
       colorBtns.white.onclick = () => setEpColor("#ffffff");
       colorBtns.red.onclick = () => setEpColor("#ff0000");
-
-      // Drawing layer grouping
-      let currentDrawGroup = null;
 
       // Helper: Deactivate brush mode
       function deactivateBrush() {
@@ -1757,7 +1754,7 @@
       // SAVE SCENE
       document.getElementById("epSaveBtn").onclick = () => {
         const name = document.getElementById("epName").value || "scene";
-        const json = JSON.stringify(epCanvas.toJSON());
+        const json = JSON.stringify(epCanvas.toJSON(['_customType']));
 
         // Also render image for backend display support
         // De-select to render clean
@@ -1813,11 +1810,6 @@
           return;
         }
 
-        // Get the group's position and objects
-        const items = activeObj.getObjects();
-        const groupLeft = activeObj.left;
-        const groupTop = activeObj.top;
-
         // Ungroup: add objects back to canvas at absolute positions
         activeObj.toActiveSelection();
         epCanvas.discardActiveObject();
@@ -1841,7 +1833,6 @@
         div.style.display = "flex";
         div.style.flexDirection = "row"; // Explicitly row layout
         div.style.justifyContent = "space-between";
-        div.style.alignItems = "center";
         div.style.alignItems = "center";
         div.style.cursor = "grab";
         div.draggable = true;
@@ -1941,11 +1932,7 @@
           if (!movedObj) return;
 
           // Move to target position
-          if (toIdx > fromIdx) {
-            movedObj.moveTo(toIdx);
-          } else {
-            movedObj.moveTo(toIdx);
-          }
+          movedObj.moveTo(toIdx);
           epCanvas.renderAll();
           rebuildEpLayers();
         };
@@ -2072,7 +2059,6 @@
         slider.step = step;
         slider.value = value;
         slider.style.cssText = "flex:1; accent-color:var(--accent);";
-        slider.oninput = () => onChange(parseFloat(slider.value));
 
         const valSpan = document.createElement("span");
         valSpan.style.cssText = "color:var(--text); font-size:11px; width:35px; text-align:right;";
